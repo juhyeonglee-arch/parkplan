@@ -918,7 +918,8 @@ def _final_one(ctx, fr, fixed, ang, mask, y0, P, x0, ramp_top):
     return realize(lay, floors, full)
 
 
-def _est_one(ctx, item):
+def _job_est(ctx, item):
+    """기둥까지 넣었을 때 대수를 빠르게 어림(최종 후보 고르기용): 기둥 줄 DP + 채우기 개수만."""
     rules, full = ctx[4], ctx[5]
     key, th, ang, mask, y0, P, x0 = item[:7]
     fr, fixed = _frame_for(ctx, th)
@@ -926,40 +927,14 @@ def _est_one(ctx, item):
     lay = Layout(fr, rules, Y, P, x0, ramp=fixed)
     lay.solve()
     if ang != 90 or lay.count < 0:
-        return (key[0], lay.count), item, Y
+        return (key[0], lay.count), item
     rows_U = columns.usable_rows(lay, lay.S, lay.roots, lay.main)
     conn_x = [(pc["xl"], pc["xr"]) for k in lay.S for pc in lay.conn[k]]
-    lines, free, placed, _, _ = columns.place(lay, rows_U, full, conn_x)
+    lines, free, _ = columns.solve(lay, rows_U, full, conn_x)
+    placed, _ = columns.pack(rows_U, full, Y, lines)
     n_ext = sum(1 for t in placed if t[3] == "E")
     ok = ext_ok(full, len(placed) + lay.wall_est, n_ext, max(1, rules.floors))
-    return (1 if ok else 0, len(placed) + lay.wall_est), item, Y
-
-
-def _job_est(ctx, item):
-    """기둥까지 넣었을 때 대수를 빠르게 어림(최종 후보 고르기용): 기둥 줄 DP + 채우기 개수만.
-    벽에 등을 댄 줄은 기둥을 잃지 않으므로(columns.wall_backed), 맨 아래·맨 위 줄 뒤를 외벽에 붙이도록
-    y0 를 옮긴 안도 함께 어림해 더 많은 쪽을 고른다."""
-    full = ctx[5]
-    k0, it0, Y = _est_one(ctx, item)
-    best = (k0, it0)
-    if item[2] != 90 or item[3] == "dp" or not full.wall_support or full.column_w <= 0 or not Y.rows:
-        return best
-    fr, _ = _frame_for(ctx, item[1])
-    miny, maxy = fr.bounds[1], fr.bounds[3]
-    shifts = set()
-    for r in Y.rows:
-        if r["front"] > 0 and r["ya"] < miny + 3.0 and r["yb"] > miny:      # 아래 벽 쪽 줄: 뒤(ya)를 벽에
-            shifts.add(round(miny - r["ya"], 3))
-        if r["front"] < 0 and r["yb"] > maxy - 3.0 and r["ya"] < maxy:      # 위 벽 쪽 줄: 뒤(yb)를 벽에
-            shifts.add(round(maxy - r["yb"], 3))
-    for dy in sorted(shifts):
-        if abs(dy) < 0.05 or abs(dy) > 3.0:
-            continue
-        it = (item[0], item[1], item[2], item[3], float(item[4] + dy)) + tuple(item[5:])
-        k, it, _ = _est_one(ctx, it)
-        if k > best[0]:
-            best = (k, it)
-    return best
+    return (1 if ok else 0, len(placed) + lay.wall_est), item
 
 
 def _job_final(ctx, item, ramp_top):
@@ -1231,7 +1206,8 @@ def _place_90(lay, full, drive_u):
     rows = Y.rows
     rows_U = columns.usable_rows(lay, lay.S, lay.roots, lay.main)
     conn_x = [(pc["xl"], pc["xr"]) for k in lay.S for pc in lay.conn[k]]
-    lines, free, placed, rest, wall_iv = columns.place(lay, rows_U, full, conn_x)
+    lines, free, _ = columns.solve(lay, rows_U, full, conn_x)
+    placed, rest = columns.pack(rows_U, full, Y, lines)
     stalls = []
     for ridx, seg, x, kind, W, lo, hi in placed:
         r = rows[ridx]
@@ -1284,16 +1260,6 @@ def _place_90(lay, full, drive_u):
             for p in lines:
                 cand.append(box(p, yy[0], p + c, yy[1]))
                 ys.append(round((yy[0] + yy[1]) / 2, 4))
-        # 벽에 등을 댄 줄: 기둥은 줄 뒤 틈(벽과 줄 사이)에 — 틈이 기둥 깊이보다 얕으면 벽이 받침(그리지 않음)
-        for ridx, ivs in enumerate(wall_iv or []):
-            if not ivs:
-                continue
-            r = rows[ridx]
-            yy = (r["ya"] - d, r["ya"]) if r["front"] > 0 else (r["yb"], r["yb"] + d)
-            for p in lines:
-                if any(a - TOL <= p + c / 2 <= b + TOL for a, b in ivs):
-                    cand.append(box(p, yy[0], p + c, yy[1]))
-                    ys.append(round((yy[0] + yy[1]) / 2, 4))
         arr = np.array(cand, dtype=object)
         ok = shapely.contains(fr.usable, arr)
         blockers = [drive_u] + list(fr.cores) + ([lay.ramp["poly"]] if lay.ramp is not None else [])
@@ -1306,7 +1272,7 @@ def _place_90(lay, full, drive_u):
         col_ys = sorted(set(y for y, o in zip(ys, ok) if o))
     spans = [round(b - a, 2) for a, b in zip(lines, lines[1:])]
     grid = dict(xs=[p + c / 2 for p in lines], ys=list(col_ys), spans=spans)
-    return stalls, cols, grid, dict(free=free, after=after_cols, wall=sum(1 for t in placed if wall_iv and any(a - TOL <= t[2] and t[2] + t[4] <= b + TOL for a, b in wall_iv[t[0]])))
+    return stalls, cols, grid, dict(free=free, after=after_cols)
 
 
 class _CompactRules:
@@ -1635,6 +1601,12 @@ def realize(lay: Layout, floors, full: Rules = None):
     if grid["spans"]:
         checks.append(dict(item="기둥 간격", need=f"{full.span_min:.1f}~{full.span_max:.1f}m (기둥 {full.column_w * 1000:.0f}×{full.column_d * 1000:.0f})",
                            have=f"{min(grid['spans']):.1f}~{max(grid['spans']):.1f}m", ok=max(grid["spans"]) <= full.span_max + 1e-6))
+    ys_ = sorted(grid.get("ys") or [])
+    if len(ys_) > 1:
+        ygap = max(b - a for a, b in zip(ys_, ys_[1:]))
+        checks.append(dict(item="기둥 간격(Y)", need="차로를 건너는 방향 · 구조 검토 값과 비교",
+                           have=f"최대 {ygap:.1f}m (기둥 중심 간)",
+                           ok=True))
     if lay.ramp is not None:
         if lay.ramp.get("drawn"):
             con = lay.count >= 0 and (lay.base_links or any(pc["ramp"] for k in lay.S for pc in lay.conn[k]))

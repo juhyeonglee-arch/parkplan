@@ -12,7 +12,7 @@ def main():
     base = sys.argv[2] if len(sys.argv) > 2 else None
     p = os.path.join(folder, "summary.json")
     d = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
-    lines = ["| 시험 | 대수 | 기준 | v1.6 | 검증기 | 이론 상한 대비 | 시간 | 결과 |", "|---|---:|---:|---:|:---:|---:|---:|:---:|"]
+    lines = ["| 시험 | 대수 | 기준 | v1.6 | 검증기 | 이론 상한 대비 | Y 스팬 | 시간 | 결과 |", "|---|---:|---:|---:|:---:|---:|---:|---:|:---:|"]
     for k, v in d.items():
         if "total" in v:
             ok = "✅" if v["total"] >= v.get("baseline", 0) and not v.get("problems") else "❌"
@@ -24,9 +24,10 @@ def main():
             if "verified" in v:
                 ver = f"{v['verified']}대 · 문제 {v.get('problems', 0)}"
             ratio = f"{v['ratio']}% (상한 {v['upper']})" if "ratio" in v else ""
-            lines.append(f"| {NAMES.get(k, k)} | {v['total']} | {v.get('baseline', '')} | {old} | {ver} | {ratio} | {sec} | {ok} |")
+            ys = str(v.get("yspan", "")).split(" (")[0]
+            lines.append(f"| {NAMES.get(k, k)} | {v['total']} | {v.get('baseline', '')} | {old} | {ver} | {ratio} | {ys} | {sec} | {ok} |")
         else:
-            lines.append(f"| {NAMES.get(k, k)} | " + ", ".join(f"{a} {b}" for a, b in v.items()) + " | | | | | | ✅ |")
+            lines.append(f"| {NAMES.get(k, k)} | " + ", ".join(f"{a} {b}" for a, b in v.items()) + " | | | | | | | ✅ |")
     if base:
         pngs = sorted(f for f in os.listdir(folder) if f.endswith(".png"))
         pick = [f for f in pngs if f.startswith(("화면_2", "bench_", "zones_", "huge"))]

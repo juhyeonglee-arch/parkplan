@@ -22,9 +22,10 @@ def test_bench(name, art):
     sec = round(time.time() - t, 1)
     export.plan_png(res[0], os.path.join(art, f"bench_{name}.png"), 0, title=f"{name}: {total}대")
     v = verify.check_all(res[0])
+    ygap = [c["have"] for c in res[0]["stats"]["checks"] if c["item"] == "기둥 간격(Y)"]
     record(f"bench_{name}", total=total, baseline=BASELINE[name], v16=BASELINE_V16[name], sec=sec,
            verified=v["total_legal"], upper=round(v["upper_bound"], 1), ratio=round(v["ratio"] * 100, 1),
-           problems=len(v["problems"]))
+           problems=len(v["problems"]), yspan=(ygap[0] if ygap else ""))
     assert v["ok"], f"{name}: 검증 실패 {v['problems'][:5]}"
     assert v["total_legal"] == total, f"{name}: 다시 센 법정 대수 {v['total_legal']} ≠ {total}"
     assert total >= BASELINE[name], f"{name}: {total}대 < 기준 {BASELINE[name]}대"

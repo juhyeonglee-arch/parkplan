@@ -59,7 +59,6 @@ class Rules:
     span_step: float = 0.1        # 기둥 위치를 찾는 간격
     stalls_per_bay: tuple = (3,)  # 정형 기둥 간격(대수 × 확장형 너비 + 기둥) — 같은 대수면 이 간격에 가깝게
     bay_pitches: tuple = ()       # (예전 방식 호환용, 쓰지 않음)
-    wall_support: bool = True     # 지하 외벽·코어 벽에 등을 댄 줄은 기둥 없이(벽부 기둥 — 벽이 바닥판을 받침)
 
     # 동선 (1단계 주차 배치에서 함께 평가)
     circ_weight: float = 1.0      # 0 = 대수만, 1 = 보통, 2 = 동선 중시
