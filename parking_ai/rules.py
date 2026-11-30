@@ -40,6 +40,7 @@ class Rules:
     ext_threshold: int = 50       # 총 대수가 이 이상이면 확장형 비율 적용
     acc_ratio: float = 0.03
     acc_min_total: int = 10       # 총 대수가 이 이상일 때 장애인 구획을 둠
+    acc_near: float = 8.0         # 장애인 구획 후보: 코어에서 가장 가까운 조각 거리 + 이 거리 안(차로 하나 건너)
     compact_legal_ratio: float = 0.10
     compact_fill: bool = True     # 일반 구획이 안 들어가는 자리를 경형으로 채움
     conn_snap: bool = True        # 코어·경사로 옆에 붙인 연결 차로 후보도 보기
@@ -58,6 +59,7 @@ class Rules:
     span_step: float = 0.1        # 기둥 위치를 찾는 간격
     stalls_per_bay: tuple = (3,)  # 정형 기둥 간격(대수 × 확장형 너비 + 기둥) — 같은 대수면 이 간격에 가깝게
     bay_pitches: tuple = ()       # (예전 방식 호환용, 쓰지 않음)
+    wall_support: bool = True     # 지하 외벽·코어 벽에 등을 댄 줄은 기둥 없이(벽부 기둥 — 벽이 바닥판을 받침)
 
     # 동선 (1단계 주차 배치에서 함께 평가)
     circ_weight: float = 1.0      # 0 = 대수만, 1 = 보통, 2 = 동선 중시

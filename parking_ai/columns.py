@@ -167,3 +167,74 @@ def pack(rows_U, rules, Y, lines):
                 if left > TOL:
                     rest.append((ridx, seg, lo + n * W, left, lo, hi))
     return out, rest
+
+
+# ------------------------------------------------------------------ 벽에 등을 댄 줄
+def wall_backed(lay, rows_U, rules, depth=None):
+    """주차줄마다, 줄 뒤(차로 반대쪽) depth(기본: 경형 길이 3.6m 미만) 안에 지하 외벽 또는 코어 벽이 있는 x 구간.
+
+    지하 외벽·코어 벽은 철근콘크리트 구조체라 바닥판을 받친다. 그래서 벽에 등을 댄 줄은
+    줄 앞(차로 쪽)에 기둥을 세우지 않아도 된다 — 바닥판은 벽과 건너편 줄의 기둥이 받친다
+    (벽 ~ 건너편 기둥: 구획 깊이 + 차로 ≈ 11m, 등을 맞댄 두 줄 사이 기둥 간격 10~10.4m 와 비슷).
+    실무의 '벽부 기둥(외벽 속 기둥)'과 같은 생각. 줄과 벽 사이에 기둥 깊이(0.5m) 이상 틈이 있으면
+    기둥을 그 틈(줄 뒤)에 세운다 — 경형 길이(3.6m)보다 얕은 틈에는 어차피 구획이 못 들어간다.
+    이 구간은 기둥 줄과 상관없이 끊김 없이 채운다."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    if depth is None:
+        depth = min(rules.compact_l, rules.stall_l) - 0.01
+    fr = lay.frame
+    floor = fr.usable.difference(unary_union(fr.cores)) if fr.cores else fr.usable
+    floor = floor.buffer(-0.01, join_style=2)
+    minx, miny, maxx, maxy = fr.bounds
+    out = []
+    for ridx, U in enumerate(rows_U):
+        r = lay.Y.rows[ridx]
+        if not U:
+            out.append([])
+            continue
+        lo, hi = min(a for a, b in U), max(b for a, b in U)
+        yb = r["ya"] if r["front"] > 0 else r["yb"]
+        strip = box(lo, yb - depth, hi, yb) if r["front"] > 0 else box(lo, yb, hi, yb + depth)
+        wall_part = strip.difference(floor)          # 줄 뒤 depth 안에 벽(바닥 아님)이 있는 곳
+        hit = []
+        for p in getattr(wall_part, "geoms", [wall_part]):
+            if not p.is_empty and p.area > 1e-4:
+                b = p.bounds
+                hit.append((b[0], b[2]))
+        hit.sort()
+        merged = []
+        for a, b in hit:
+            if merged and a <= merged[-1][1] + 1e-6:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        bad = []
+        x = lo
+        for a, b in merged:
+            if a > x:
+                bad.append((x, a))
+            x = max(x, b)
+        if x < hi:
+            bad.append((x, hi))
+        out.append(_sub(U, sorted(bad)))
+    return out
+
+
+def place(lay, rows_U, rules, conn_x, wall=True):
+    """기둥 줄 DP + 채우기. wall=True 면 벽에 등을 댄 구간은 기둥 없이 채운 안도 계산해 더 많은 쪽.
+    반환: lines, free, placed, rest, Wb(벽 구간 — 쓰지 않았으면 None)"""
+    lines, free, _ = solve(lay, rows_U, rules, conn_x)
+    placed, rest = pack(rows_U, rules, lay.Y, lines)
+    if not wall or rules.column_w <= 0 or not getattr(rules, "wall_support", True):
+        return lines, free, placed, rest, None
+    Wb = wall_backed(lay, rows_U, rules)
+    if not any(Wb):
+        return lines, free, placed, rest, None
+    Uc = [_sub(U, w) for U, w in zip(rows_U, Wb)]
+    lines2, _, _ = solve(lay, Uc, rules, conn_x)
+    p2, r2 = pack(Uc, rules, lay.Y, lines2)
+    pw, rw = pack(Wb, rules, lay.Y, [])
+    if len(p2) + len(pw) > len(placed):
+        return lines2, free, p2 + pw, r2 + rw, Wb
+    return lines, free, placed, rest, None

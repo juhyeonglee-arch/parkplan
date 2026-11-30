@@ -918,8 +918,7 @@ def _final_one(ctx, fr, fixed, ang, mask, y0, P, x0, ramp_top):
     return realize(lay, floors, full)
 
 
-def _job_est(ctx, item):
-    """기둥까지 넣었을 때 대수를 빠르게 어림(최종 후보 고르기용): 기둥 줄 DP + 채우기 개수만."""
+def _est_one(ctx, item):
     rules, full = ctx[4], ctx[5]
     key, th, ang, mask, y0, P, x0 = item[:7]
     fr, fixed = _frame_for(ctx, th)
@@ -927,14 +926,40 @@ def _job_est(ctx, item):
     lay = Layout(fr, rules, Y, P, x0, ramp=fixed)
     lay.solve()
     if ang != 90 or lay.count < 0:
-        return (key[0], lay.count), item
+        return (key[0], lay.count), item, Y
     rows_U = columns.usable_rows(lay, lay.S, lay.roots, lay.main)
     conn_x = [(pc["xl"], pc["xr"]) for k in lay.S for pc in lay.conn[k]]
-    lines, free, _ = columns.solve(lay, rows_U, full, conn_x)
-    placed, _ = columns.pack(rows_U, full, Y, lines)
+    lines, free, placed, _, _ = columns.place(lay, rows_U, full, conn_x)
     n_ext = sum(1 for t in placed if t[3] == "E")
     ok = ext_ok(full, len(placed) + lay.wall_est, n_ext, max(1, rules.floors))
-    return (1 if ok else 0, len(placed) + lay.wall_est), item
+    return (1 if ok else 0, len(placed) + lay.wall_est), item, Y
+
+
+def _job_est(ctx, item):
+    """기둥까지 넣었을 때 대수를 빠르게 어림(최종 후보 고르기용): 기둥 줄 DP + 채우기 개수만.
+    벽에 등을 댄 줄은 기둥을 잃지 않으므로(columns.wall_backed), 맨 아래·맨 위 줄 뒤를 외벽에 붙이도록
+    y0 를 옮긴 안도 함께 어림해 더 많은 쪽을 고른다."""
+    full = ctx[5]
+    k0, it0, Y = _est_one(ctx, item)
+    best = (k0, it0)
+    if item[2] != 90 or item[3] == "dp" or not full.wall_support or full.column_w <= 0 or not Y.rows:
+        return best
+    fr, _ = _frame_for(ctx, item[1])
+    miny, maxy = fr.bounds[1], fr.bounds[3]
+    shifts = set()
+    for r in Y.rows:
+        if r["front"] > 0 and r["ya"] < miny + 3.0 and r["yb"] > miny:      # 아래 벽 쪽 줄: 뒤(ya)를 벽에
+            shifts.add(round(miny - r["ya"], 3))
+        if r["front"] < 0 and r["yb"] > maxy - 3.0 and r["ya"] < maxy:      # 위 벽 쪽 줄: 뒤(yb)를 벽에
+            shifts.add(round(maxy - r["yb"], 3))
+    for dy in sorted(shifts):
+        if abs(dy) < 0.05 or abs(dy) > 3.0:
+            continue
+        it = (item[0], item[1], item[2], item[3], float(item[4] + dy)) + tuple(item[5:])
+        k, it, _ = _est_one(ctx, it)
+        if k > best[0]:
+            best = (k, it)
+    return best
 
 
 def _job_final(ctx, item, ramp_top):
@@ -1206,8 +1231,7 @@ def _place_90(lay, full, drive_u):
     rows = Y.rows
     rows_U = columns.usable_rows(lay, lay.S, lay.roots, lay.main)
     conn_x = [(pc["xl"], pc["xr"]) for k in lay.S for pc in lay.conn[k]]
-    lines, free, _ = columns.solve(lay, rows_U, full, conn_x)
-    placed, rest = columns.pack(rows_U, full, Y, lines)
+    lines, free, placed, rest, wall_iv = columns.place(lay, rows_U, full, conn_x)
     stalls = []
     for ridx, seg, x, kind, W, lo, hi in placed:
         r = rows[ridx]
@@ -1260,6 +1284,16 @@ def _place_90(lay, full, drive_u):
             for p in lines:
                 cand.append(box(p, yy[0], p + c, yy[1]))
                 ys.append(round((yy[0] + yy[1]) / 2, 4))
+        # 벽에 등을 댄 줄: 기둥은 줄 뒤 틈(벽과 줄 사이)에 — 틈이 기둥 깊이보다 얕으면 벽이 받침(그리지 않음)
+        for ridx, ivs in enumerate(wall_iv or []):
+            if not ivs:
+                continue
+            r = rows[ridx]
+            yy = (r["ya"] - d, r["ya"]) if r["front"] > 0 else (r["yb"], r["yb"] + d)
+            for p in lines:
+                if any(a - TOL <= p + c / 2 <= b + TOL for a, b in ivs):
+                    cand.append(box(p, yy[0], p + c, yy[1]))
+                    ys.append(round((yy[0] + yy[1]) / 2, 4))
         arr = np.array(cand, dtype=object)
         ok = shapely.contains(fr.usable, arr)
         blockers = [drive_u] + list(fr.cores) + ([lay.ramp["poly"]] if lay.ramp is not None else [])
@@ -1272,7 +1306,7 @@ def _place_90(lay, full, drive_u):
         col_ys = sorted(set(y for y, o in zip(ys, ok) if o))
     spans = [round(b - a, 2) for a, b in zip(lines, lines[1:])]
     grid = dict(xs=[p + c / 2 for p in lines], ys=list(col_ys), spans=spans)
-    return stalls, cols, grid, dict(free=free, after=after_cols)
+    return stalls, cols, grid, dict(free=free, after=after_cols, wall=sum(1 for t in placed if wall_iv and any(a - TOL <= t[2] and t[2] + t[4] <= b + TOL for a, b in wall_iv[t[0]])))
 
 
 class _CompactRules:
@@ -1355,52 +1389,114 @@ def _counts(sts):
 
 
 def _accessible(stalls, lay, full, floors, rows):
-    """장애인 구획: 코어에 가까운 조각부터, 구획을 3.3m 구획으로 바꿈 (B1 에만)."""
+    """장애인 구획(B1 에만): 기둥 사이 조각(piece) 안의 일반·확장형 구획을 3.3m 구획으로 바꿈.
+
+    v1.6 까지는 코어에서 가까운 조각부터 통째로 바꿔, 조각에 남는 폭이 모자라면 구획을 잃었다
+    (예: 7.8m 조각의 확장형 3대 → 장애인 2대, 1대 손실). 지금은 한 대씩 욕심쟁이로 고른다.
+    - 후보: 코어에서 가장 가까운 조각 거리 + acc_near(기본 8m, 차로 하나 건너) 안의 조각
+    - 고르는 순서: (잃는 대수, 확장형 비율을 깎는지, 코어까지 거리) 가 작은 것
+    - 조각 안 남는 폭(0.3~1.2m)을 쓰면 잃지 않고 바꿀 수 있다(2.5m → 3.3m 는 0.8m 더 필요).
+    후보 안에서 필요 대수를 못 채우면 거리 제한 없이 같은 기준으로 더 고른다."""
     fr = lay.frame
     groups = {}
     for idx, s_ in enumerate(stalls):
         if s_["kind"] in ("N", "E") and s_.get("piece"):
             groups.setdefault(s_["piece"], []).append(idx)
     core_u = unary_union(fr.cores) if fr.cores else None
-    glist = []
+    # 조각 끝 남는 폭에 다른 구획(경형·자투리 채우기)이 있으면 그 앞까지만 씀
+    sb = [s_["poly"].bounds for s_ in stalls]
+    G = []
     for key, idxs in groups.items():
         ridx, seg, lo, hi = key
         ext = rows[ridx]["ext"]
         W = full.ext_w if ext else full.stall_w
         x0 = min(stalls[i]["x"] for i in idxs)
-        ext_len = hi - x0
-        k_acc = int(math.floor(ext_len / full.acc_w + 1e-9))
-        if k_acc < 1:
+        own = set(idxs)
+        end = hi
+        ya, yb = rows[ridx]["ya"], rows[ridx]["yb"]
+        for j, b in enumerate(sb):
+            if j not in own and b[1] < yb - 1e-3 and b[3] > ya + 1e-3 and b[2] > x0 + 1e-3 and b[0] < end:
+                end = max(x0, b[0])
+        L_ = end - x0
+        if L_ < full.acc_w - TOL:
             continue
         g = unary_union([stalls[i]["poly"] for i in idxs])
         dist = g.distance(core_u) if core_u is not None else 0.0
-        glist.append((ext, dist, ridx, idxs, x0, ext_len, W, key))
-    glist.sort(key=lambda t: (t[0], t[1]))
+        G.append(dict(key=key, idxs=idxs, ext=ext, W=W, x0=x0, L=L_, n0=len(idxs), dist=dist, k=0))
+    if not G:
+        return list(stalls)
+
+    def n_of(g, k):
+        rest = g["L"] - k * full.acc_w
+        if rest < -TOL:
+            return None
+        return k + int(math.floor(max(rest, 0.0) / g["W"] + 1e-9))
+
     base = _counts(stalls)
-    cur = list(stalls)
+    others = (floors - 1) * legal_count(base, full)
+    others_phys = (floors - 1) * (base["N"] + base["E"] + base["C"] + base["A"])
+    others_ext = (floors - 1) * base["E"]
+    cnt = dict(base)
+    d_near = min(g["dist"] for g in G)
+    near = getattr(full, "acc_near", 8.0)
     n_acc = 0
-    for ext, dist, ridx, idxs, x0, ext_len, W, key in glist:
-        tot = legal_count(_counts(cur), full) + (floors - 1) * legal_count(base, full)
+    for limit in (d_near + near, float("inf")):
+        while True:
+            tot = legal_count(cnt, full) + others
+            need = math.ceil(full.acc_ratio * tot - 1e-9) if tot >= full.acc_min_total else 0
+            if n_acc >= need:
+                break
+            phys = cnt["N"] + cnt["E"] + cnt["C"] + cnt["A"] + others_phys
+            best = None
+            for g in G:
+                if g["dist"] > limit + TOL:
+                    continue
+                cur_n = n_of(g, g["k"])
+                nxt = n_of(g, g["k"] + 1)
+                if nxt is None:
+                    continue
+                loss = cur_n - nxt
+                d_ext = (cur_n - g["k"]) - (nxt - g["k"] - 1) if g["ext"] else 0     # 잃는 확장형 수
+                ext_after = cnt["E"] + others_ext - d_ext
+                bad_ext = 1 if (phys - loss >= full.ext_threshold and ext_after < full.ext_ratio * (phys - loss) - 1e-9) else 0
+                sc = (bad_ext, loss, d_ext, round(g["dist"], 1))
+                if best is None or sc < best[0]:
+                    best = (sc, g, loss, d_ext)
+            if best is None:
+                break
+            sc, g, loss, d_ext = best
+            k_old = g["k"]
+            nN = n_of(g, k_old) - k_old
+            g["k"] += 1
+            nN2 = n_of(g, g["k"]) - g["k"]
+            kind = "E" if g["ext"] else "N"
+            cnt[kind] -= nN - nN2
+            cnt["A"] += 1
+            n_acc += 1
+        tot = legal_count(cnt, full) + others
         need = math.ceil(full.acc_ratio * tot - 1e-9) if tot >= full.acc_min_total else 0
         if n_acc >= need:
             break
+
+    rm = set()
+    cur = []
+    for g in G:
+        if g["k"] == 0:
+            continue
+        rm.update(g["idxs"])
+        ridx, seg = g["key"][0], g["key"][1]
         r = rows[ridx]
-        k_acc = int(math.floor(ext_len / full.acc_w + 1e-9))
-        take = min(k_acc, need - n_acc)
-        rm = set(id(stalls[i]) for i in idxs)
-        cur = [s_ for s_ in cur if id(s_) not in rm]
-        for j in range(take):
-            x = x0 + j * full.acc_w
-            cur.append(_mk("A", _stall_poly(x, _front(r), r["front"], full.acc_w, full.acc_l, 90, 1), ridx, key[1], x,
+        for j in range(g["k"]):
+            x = g["x0"] + j * full.acc_w
+            cur.append(_mk("A", _stall_poly(x, _front(r), r["front"], full.acc_w, full.acc_l, 90, 1), ridx, seg, x,
                            full.acc_w, full.acc_l, r["front"]))
-        x_rest = x0 + take * full.acc_w
-        L = full.ext_l if ext else full.stall_l
-        for j in range(int(math.floor((ext_len - take * full.acc_w) / W + 1e-9))):
-            x = x_rest + j * W
-            cur.append(_mk("E" if ext else "N", _stall_poly(x, _front(r), r["front"], W, L, 90, 1), ridx, key[1], x,
-                           W, L, r["front"]))
-        n_acc += take
-    return cur
+        x_rest = g["x0"] + g["k"] * full.acc_w
+        L = full.ext_l if g["ext"] else full.stall_l
+        for j in range(n_of(g, g["k"]) - g["k"]):
+            x = x_rest + j * g["W"]
+            cur.append(_mk("E" if g["ext"] else "N", _stall_poly(x, _front(r), r["front"], g["W"], L, 90, 1), ridx, seg, x,
+                           g["W"], L, r["front"]))
+    return [s_ for i, s_ in enumerate(stalls) if i not in rm] + cur
 
 
 def _mark_ev(sts, full, ramp_pt, need):
