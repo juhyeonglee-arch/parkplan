@@ -711,7 +711,9 @@ def write_3dm(res, path, unit_scale=1.0, unit="m", cars=True):
         L.Color = (*rgb, 255)
         if parent is not None:
             L.ParentLayerId = model.Layers.FindIndex(parent).Id
-        return model.Layers.Add(L)
+        li = model.Layers.Add(L)
+        # rhino3dm 9 부터 Add 가 번호를 돌려주지 않음 → 방금 넣은 마지막 번호
+        return li if li is not None else len(model.Layers) - 1
 
     def add_mesh(m, li, name=None):
         m.Transform(xf)
