@@ -226,8 +226,8 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0}
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 let SCANR=null, scanTimer=null;
 let SRC=null, RES=null, ALT=0, FLOOR=0, VIEW=null, timer=null, RAMPS=null, RSEL=0, BASEALT=0, liveBusy=false, livePending=false, lastLive=0, OUT=null;
-const ROLES=[["site","대지경계"],["core","코어"],["ramp","경사로"],["obstacle","장애물"],["none","안 씀"]];
-const ROLE_STYLE={site:"fill:none;stroke:#111;stroke-width:1.4",core:"fill:#d9d9d9;stroke:#444;stroke-width:.8",ramp:"fill:#e7eefc;stroke:#2457d6;stroke-width:1",obstacle:"fill:#f2f2f2;stroke:#888;stroke-dasharray:4 3",none:"fill:none;stroke:#c7c7cc;stroke-width:.6"};
+const ROLES=[["site","대지경계"],["core","코어"],["ramp","경사로"],["obstacle","장애물"],["upper_col","상부 기둥"],["mass","상부 매스"],["none","안 씀"]];
+const ROLE_STYLE={site:"fill:none;stroke:#111;stroke-width:1.4",core:"fill:#d9d9d9;stroke:#444;stroke-width:.8",ramp:"fill:#e7eefc;stroke:#2457d6;stroke-width:1",obstacle:"fill:#f2f2f2;stroke:#888;stroke-dasharray:4 3",upper_col:"fill:#2457d6;stroke:#1a3f9e;stroke-width:.6",mass:"fill:none;stroke:#2457d6;stroke-width:1;stroke-dasharray:6 3",none:"fill:none;stroke:#c7c7cc;stroke-width:.6"};
 
 fetch("/api/status").then(r=>r.json()).then(d=>{$("#ver").textContent="v"+d.version});
 

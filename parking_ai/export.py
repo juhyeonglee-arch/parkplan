@@ -200,7 +200,8 @@ def _font():
 BLUE, BLUE_D, BLUE_L = "#2457d6", "#143c9a", "#9db8ef"
 
 
-def plan_png(res, path, floor=0, title=None, dpi=170):
+def plan_png(res, path, floor=0, title=None, dpi=170, overlay=None):
+    """overlay(ax, fig, W): 기본 그림 위에 더 그릴 것(예: 상부 구조 기둥·충돌 표시)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -279,6 +280,8 @@ def plan_png(res, path, floor=0, title=None, dpi=170):
     if W["ramp_mouth"] is not None:
         m = W["ramp_mouth"]
         ax.plot([m.x], [m.y], marker="o", ms=4, color=BLUE, zorder=6)
+    if overlay is not None:
+        overlay(ax, fig, W)
     pad = 2 * rb + 3
     ax.set_xlim(minx - pad, maxx + pad)
     ax.set_ylim(miny - pad, maxy + pad)
