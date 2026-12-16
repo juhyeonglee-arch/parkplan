@@ -5,11 +5,13 @@ __pycache__/
 test-artifacts/
 out/
 *_주차배치/
+*_상부구조/
 
 # 개인 도면·자료는 저장소에 넣지 않습니다. 예시 도면만 예외.
 *.dxf
 *.dwg
 *.3dm
 !examples/예시_대지.dxf
+!examples/예시_상부구조.dxf
 *.zip
 .env

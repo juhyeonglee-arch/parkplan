@@ -19,6 +19,6 @@ def test_huge(art):
     total = res[0]["stats"]["total_legal"]
     sec = round(time.time() - t, 1)
     export.plan_png(res[0], os.path.join(art, "huge.png"), 0, title=f"huge: {total}대")
-    record("huge", total=total, baseline=2410, sec=sec)
-    assert total >= 2410
+    record("huge", total=total, baseline=2390, sec=sec)
+    assert total >= 2390  # 경형 채우기 끈 뒤 2395 (켰을 때 2417)
     assert sec < 900

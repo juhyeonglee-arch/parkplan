@@ -200,7 +200,8 @@ def _font():
 BLUE, BLUE_D, BLUE_L = "#2457d6", "#143c9a", "#9db8ef"
 
 
-def plan_png(res, path, floor=0, title=None, dpi=170):
+def plan_png(res, path, floor=0, title=None, dpi=170, overlay=None):
+    """overlay(ax, fig, W): 기본 그림 위에 더 그릴 것(예: 상부 구조 기둥·충돌 표시)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -279,6 +280,8 @@ def plan_png(res, path, floor=0, title=None, dpi=170):
     if W["ramp_mouth"] is not None:
         m = W["ramp_mouth"]
         ax.plot([m.x], [m.y], marker="o", ms=4, color=BLUE, zorder=6)
+    if overlay is not None:
+        overlay(ax, fig, W)
     pad = 2 * rb + 3
     ax.set_xlim(minx - pad, maxx + pad)
     ax.set_ylim(miny - pad, maxy + pad)
@@ -708,7 +711,9 @@ def write_3dm(res, path, unit_scale=1.0, unit="m", cars=True):
         L.Color = (*rgb, 255)
         if parent is not None:
             L.ParentLayerId = model.Layers.FindIndex(parent).Id
-        return model.Layers.Add(L)
+        li = model.Layers.Add(L)
+        # rhino3dm 9 부터 Add 가 번호를 돌려주지 않음 → 방금 넣은 마지막 번호
+        return li if li is not None else len(model.Layers) - 1
 
     def add_mesh(m, li, name=None):
         m.Transform(xf)

@@ -14,12 +14,14 @@ from shapely.ops import polygonize, unary_union
 from shapely.validation import make_valid
 
 ROLE_WORDS = {
+    "upper_col": ["상부기둥", "상부_기둥", "상부-기둥", "구조기둥", "upper_col", "upper-col", "uppercol", "s-col", "tower_col"],
+    "mass": ["매스", "mass", "상부매스", "건물외곽", "footprint", "tower"],
     "site": ["대지", "경계", "site", "boundary", "외벽", "주차영역", "outline", "옹벽"],
     "core": ["코어", "core", "ev", "elev", "계단", "stair", "승강", "엘리베이터", "샤프트", "shaft"],
     "ramp": ["램프", "경사로", "ramp", "rmp"],
     "obstacle": ["장애물", "obst", "제외", "기계실", "전기실", "설비", "pit", "피트", "dry", "da", "물탱크", "저수조"],
 }
-ROLE_ORDER = ["ramp", "core", "obstacle", "site"]
+ROLE_ORDER = ["upper_col", "mass", "ramp", "core", "obstacle", "site"]
 
 
 def guess_role(name):
@@ -230,6 +232,20 @@ def pick(src, mapping):
     obs = [sc(p) for p in obs]
     inside = lambda p: p.intersects(site)
     return site, [p for p in cores if inside(p)], [p for p in ramps if inside(p)], [p for p in obs if inside(p)]
+
+
+def pick_upper(src, mapping):
+    """상부 구조: (매스 외곽 목록, 상부 기둥 목록) m 단위. 기둥은 닫힌 선 그대로(기둥마다 크기가 달라도 됨)."""
+    from shapely import affinity
+    s = 1.0 / src["scale"]
+    mass, cols = [], []
+    for name, ps in src["layers"].items():
+        role = mapping.get(name, "none")
+        if role == "mass":
+            mass += [affinity.scale(p, s, s, origin=(0, 0)) for p in ps]
+        elif role == "upper_col":
+            cols += [affinity.scale(p, s, s, origin=(0, 0)) for p in ps]
+    return mass, cols
 
 
 def write_sample_dxf(path):
