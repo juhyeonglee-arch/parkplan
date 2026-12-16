@@ -20,12 +20,12 @@ def test_zones_sample(art):
     critique.annotate(fin + [z])
     export.plan_png(z, os.path.join(art, "zones_sample.png"), 0)
     # v1.6 기준 220 은 겹친 구획 1개(장애인 구획 바꾼 뒤 남은 구획이 경형과 겹침)를 센 값이었다 — 검증기로 확인.
-    # v1.7 에서 겹침을 고친 뒤 실제 대수는 219.
+    # v1.7 에서 겹침을 고친 뒤 실제 대수는 219. 2026-12-16 경형 채우기 기본 끔 → 208.
     from parking_ai import verify
     v = verify.check_all(z)
-    record("zones_sample", total=z["stats"]["total_legal"], baseline=219, problems=len(v["problems"]))
+    record("zones_sample", total=z["stats"]["total_legal"], baseline=208, problems=len(v["problems"]))
     assert v["ok"], f"검증 실패 {v['problems'][:5]}"
-    assert z["stats"]["total_legal"] >= 219
+    assert z["stats"]["total_legal"] >= 208
 
 
 def test_oneway_big(art):
