@@ -4,7 +4,7 @@ import os
 import sys
 
 NAMES = {"bench_sample": "예시 대지", "bench_user": "사용자 대지 근사", "bench_big": "큰 대지", "bench_auto": "자동 경사로",
-         "zones_sample": "구역별 방향(예시, 2개 층)", "huge": "초대형 대지(6.4만㎡)", "oneway_big": "일방통행(큰 대지)"}
+         "zones_sample": "구역별 방향(예시, 2개 층)", "huge": "초대형 대지(6.4만㎡)", "mid": "3.2만㎡ 대지(2개 층)", "oneway_big": "일방통행(큰 대지)"}
 
 
 def main():

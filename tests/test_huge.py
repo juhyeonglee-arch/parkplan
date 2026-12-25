@@ -5,8 +5,8 @@ import time
 import pytest
 
 from conftest import record
-from sites import HUGE_CORES, HUGE_RAMP, HUGE_SITE
-from parking_ai import export
+from sites import HUGE_CORES, HUGE_RAMP, HUGE_SITE, MID_CORES, MID_RAMP, MID_SITE
+from parking_ai import export, verify
 from parking_ai.engine import search
 from parking_ai.rules import Rules
 
@@ -22,3 +22,15 @@ def test_huge(art):
     record("huge", total=total, baseline=2410, sec=sec)
     assert total >= 2410  # v1.7 2395 → v1.8 2414
     assert sec < 900
+
+
+def test_mid(art):
+    """3.2만㎡, 2개 층, 기본 설정: 2.25만㎡ 넘는 대지도 마무리 다듬기를 거치는지."""
+    t = time.time()
+    res = search(MID_SITE, MID_CORES, ramps=MID_RAMP, rules=Rules(effort="normal", floors=2), log=lambda m: None)
+    total = res[0]["stats"]["total_legal"]
+    v = verify.check_all(res[0])
+    export.plan_png(res[0], os.path.join(art, "mid.png"), 0, title=f"mid: {total}대")
+    record("mid", total=total, baseline=2440, problems=len(v["problems"]), sec=round(time.time() - t, 1))
+    assert v["ok"], v["problems"][:5]
+    assert total >= 2440  # 다듬기 없던 v1.8 2384 → v1.9 2450

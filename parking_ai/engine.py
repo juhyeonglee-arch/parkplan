@@ -767,11 +767,14 @@ def drawn_ramp(frame, rules):
 # ------------------------------------------------------------------ 탐색
 EFFORT = {
     "fast": dict(n_ang=1, ystep=1.0, xstep=1.0, top=6, final=3, ramp_top=10),
-    "normal": dict(n_ang=2, ystep=0.5, xstep=0.6, top=14, final=5, ramp_top=18, polish=4, pol_iter=200),
-    "thorough": dict(n_ang=3, ystep=0.25, xstep=0.3, top=30, final=8, ramp_top=30, polish=8, pol_iter=500),
+    "normal": dict(n_ang=2, ystep=0.5, xstep=0.6, top=14, final=5, ramp_top=18, polish=4, pol_iter=(90, 200)),
+    "thorough": dict(n_ang=3, ystep=0.25, xstep=0.3, top=30, final=8, ramp_top=30, polish=8, pol_iter=(200, 500)),
     # 경사로를 끌어 옮길 때: 격자 방향·주차 각도를 고정하고 빠르게
     "live": dict(n_ang=1, ystep=1.0, xstep=1.5, top=4, final=1, ramp_top=6),
 }
+
+
+POLISH_MAX_AREA = 40000.0      # ㎡. 더 크면 한 안을 세는 데 1초가 넘어 다듬기가 2분 걸려도 늘지 않았음(6.4만㎡)
 
 
 def bay_pitches(rules):
@@ -965,9 +968,28 @@ def _job_final0(ctx, item, ramp_top):
     return res
 
 
-def _job_polish(res, floors, budget):
+def _job_polish(res, floors, budget, rows_first):
     from . import polish
-    return polish.polish(res, floors, budget)
+    return polish.polish(res, floors, budget, rows_first)
+
+
+def _y_rank(r):
+    """다듬을 안을 고르는 순서: 법규 → 기둥 Y 간격 기준 → 점수."""
+    return (r["rank"][0], r["stats"]["y_ok"]) + tuple(r["rank"][1:])
+
+
+def _distinct(results):
+    """좋은 것부터, 같은 배치는 하나만. 반환: (서로 다른 안, 겹친 안)
+    기둥 Y 간격 기준 안인 안을 앞에 두되, 가장 많은 안보다 5% 넘게 적으면 앞세우지 않음."""
+    seen, uniq, dup = set(), [], []
+    most = max((r["stats"]["total_legal"] for r in results if r["rank"][0]), default=0)
+    order = lambda r: (r["rank"][0], r["stats"]["y_ok"] and r["stats"]["total_legal"] >= 0.95 * most) + tuple(r["rank"][1:])
+    for r in sorted(results, key=order, reverse=True):
+        st = r["stats"]
+        sig = (st["total_legal"], st["grid_angle"], tuple(st["spans"]), st["columns"], round(r["drive"].area, 1))
+        (dup if sig in seen else uniq).append(r)
+        seen.add(sig)
+    return uniq, dup
 
 
 def _ext_ok(res):
@@ -1138,23 +1160,31 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
         finals = _run(ex, _job_final, [(ctxs[it[7]], it, eff["ramp_top"]) for it in picks], stop,
                       lambda i, n: prog(3, i, n))
         # 마무리 다듬기: 상위 안의 연결 차로를 1m 간격으로 옮겨 보며 최종 점수로 다시 고름
-        n_pol = eff.get("polish", 0) if eff["big"] <= 1.5 and full.polish and not gates else 0
+        # 구역 나누기(gates)에는 쓰지 않음: 구역마다 따로 다듬으면 합쳤을 때 오히려 줄어드는 대지가 있음
+        n_pol = eff.get("polish", 0) if full.polish and not gates and site.area <= POLISH_MAX_AREA else 0
         if n_pol and finals and not (stop and stop()):
             finals.sort(key=lambda r: r["rank"], reverse=True)
             b0 = finals[0]["stats"]["total_legal"]
             fl = max(1, full.floors)
-            seen, uniq, rest = set(), [], []
-            # 기둥 Y 간격이 기준 안인 안부터. 같은 배치를 여러 번 다듬지 않음
-            for r in sorted(finals, key=lambda r: (r["rank"][0], r["stats"]["y_ok"], r["rank"]), reverse=True):
-                st = r["stats"]
-                sig = (st["total_legal"], st["grid_angle"], tuple(st["spans"]), st["columns"], round(r["drive"].area, 1))
-                (rest if sig in seen or len(uniq) >= n_pol else uniq).append(r)
-                seen.add(sig)
-            pol = _run(ex, _job_polish, [(r, fl, eff["pol_iter"]) for r in uniq], stop)
-            if len(pol) == len(uniq):
+            uniq, rest = _distinct(finals)
+            uniq, rest = uniq[:n_pol], uniq[n_pol:] + rest
+            # 1차: 상위 안마다 두 방식으로 조금씩 → 2차: 가장 좋은 두 안만 더 깊게
+            two = lambda rs, n: [(r, fl, n, m) for r in rs for m in (False, True)]
+            # 큰 대지는 한 번 세는 시간이 길어 횟수를 줄임(1.5만㎡부터 면적에 반비례, 최소 1/4)
+            cut = max(0.25, min(1.0, 15000.0 / site.area))
+            n1, n2 = (max(20, int(n * cut)) for n in eff["pol_iter"])
+            pol = _run(ex, _job_polish, two(uniq, n1), stop)
+            if len(pol) == 2 * len(uniq):
+                pol = [max(pol[2 * i:2 * i + 2], key=_y_rank) for i in range(len(uniq))]
+                lead, others = _distinct(pol)
+                lead, others = lead[:2], lead[2:] + others
+                deep = _run(ex, _job_polish, two(lead, n2), stop)
+                if len(deep) == 2 * len(lead):
+                    lead = [max(deep[2 * i:2 * i + 2], key=_y_rank) for i in range(len(lead))]
+                pol = lead + others
                 finals = pol + rest
                 b1 = max(pol, key=lambda r: r["rank"])["stats"]["total_legal"]
-                log(f"마무리 다듬기(연결 차로 옮겨 보기): {b0} → {b1}대")
+                log(f"마무리 다듬기(연결 차로·줄 위치 옮겨 보기): {b0} → {b1}대 · {time.time() - t0:.1f}초")
     finally:
         if ex is not None and own:
             ex.shutdown(wait=False, cancel_futures=True)
@@ -1408,6 +1438,7 @@ def _accessible(stalls, lay, full, floors, rows, extra=0):
         if s_["kind"] in ("N", "E") and s_.get("piece"):
             groups.setdefault(s_["piece"], []).append(idx)
     core_u = unary_union(fr.cores) if fr.cores else None
+    s_dist = shapely.distance(np.array([s_["poly"] for s_ in stalls], dtype=object), core_u) if core_u is not None and stalls else None
     # 조각 끝 남는 폭에 다른 구획(경형·자투리 채우기)이 있으면 그 앞까지만 씀
     sb = [s_["poly"].bounds for s_ in stalls]
     G = []
@@ -1425,8 +1456,7 @@ def _accessible(stalls, lay, full, floors, rows, extra=0):
         L_ = end - x0
         if L_ < full.acc_w - TOL:
             continue
-        g = unary_union([stalls[i]["poly"] for i in idxs])
-        dist = g.distance(core_u) if core_u is not None else 0.0
+        dist = float(s_dist[idxs].min()) if core_u is not None else 0.0
         G.append(dict(key=key, idxs=idxs, ext=ext, W=W, x0=x0, L=L_, n0=len(idxs), dist=dist, k=0))
     if not G:
         return list(stalls)

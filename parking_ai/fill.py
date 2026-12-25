@@ -8,12 +8,14 @@
 """
 import math
 
+import numpy as np
 import shapely
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 TOL = 1e-6
 CELL = 5.0
+BATCH = 32          # 첫 자리가 안 되면 한꺼번에 볼 자리 수
 
 
 def _segments(g):
@@ -55,8 +57,6 @@ def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_thresh
 
     def free(r):
         rs = r.buffer(-1e-3, join_style=2)
-        if tree is not None and len(tree.query(rs, predicate="intersects")):
-            return False
         b = rs.bounds
         seen = set()
         for cx in range(int(math.floor(b[0] / CELL)), int(math.floor(b[2] / CELL)) + 1):
@@ -69,6 +69,28 @@ def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_thresh
                     if qb[0] < b[2] and qb[2] > b[0] and qb[1] < b[3] and qb[3] > b[1] and placed[j].intersects(rs):
                         return False
         return True
+
+    def first_free(a, t, n, ss, order, Lseg):
+        """자리 ss × 종류 order 중 대지 안이고 막는 것(blk)이 없는 것을 (자리, 종류 순서) 순으로."""
+        hits = []
+        for o, k in enumerate(order):
+            W, L = sizes[k]
+            idx = np.nonzero(ss + W <= Lseg + TOL)[0]
+            if not len(idx):
+                continue
+            x0, y0 = a[0] + t[0] * ss[idx], a[1] + t[1] * ss[idx]
+            x1, y1 = x0 + t[0] * W, y0 + t[1] * W
+            pts = np.stack([np.stack([x0, y0], 1), np.stack([x1, y1], 1),
+                            np.stack([x1 + n[0] * L, y1 + n[1] * L], 1), np.stack([x0 + n[0] * L, y0 + n[1] * L], 1)], 1)
+            rs = shapely.polygons(pts)
+            good = shapely.contains(region, rs)
+            if tree is not None and good.any():
+                gi = np.nonzero(good)[0]
+                q = tree.query(shapely.buffer(rs[gi], -1e-3, join_style="mitre"), predicate="intersects")[0]
+                good[gi[q]] = False
+            hits += [(int(idx[j]), o, k, rs[j]) for j in np.nonzero(good)[0]]
+        hits.sort(key=lambda h: (h[0], h[1]))
+        return [(i, k, r) for i, _, k, r in hits]
 
     def add(r):
         j = len(placed)
@@ -124,11 +146,23 @@ def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_thresh
                 if s + W > Lseg + TOL:
                     continue
                 r = _rect(a, t, n, s, W, L)
-                if region.contains(r) and free(r):
+                if region.contains(r) and (tree is None or not len(tree.query(r.buffer(-1e-3, join_style=2), predicate="intersects"))) and free(r):
                     ok = (k, r, W, L)
                     break
             if ok is None:
-                s += step
+                # 지금 자리가 안 되면: 이 빈 구간 끝까지 step 씩 민 자리들을 한꺼번에 보고, 들어가는 첫 자리로
+                end = min(spans[si][1] - Wmin + 1e-6, Lseg - 1.9)
+                ss = [s + step]
+                while len(ss) < BATCH and ss[-1] + step <= end:
+                    ss.append(ss[-1] + step)
+                if ss[0] <= end:
+                    for i, k, r in first_free(a, t, n, np.array(ss), order, Lseg):
+                        if free(r):
+                            ok = (k, r, *sizes[k])
+                            s = ss[i]
+                            break
+            if ok is None:
+                s = ss[-1] + (step if ss[0] <= end else 0.0)
                 continue
             k, r, W, L = ok
             add(r)

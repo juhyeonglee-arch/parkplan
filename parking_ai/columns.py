@@ -76,6 +76,23 @@ def _count(U, W, a, b):
     return tot
 
 
+_ROW_CACHE = {}
+
+
+def _row_counts(grid_key, U, W, pos, spans, st, c):
+    """한 줄에서 (첫 기둥 왼쪽, 마지막 기둥 오른쪽, 간격별 기둥 사이)에 들어가는 구획 수."""
+    key = (grid_key, U, W)
+    hit = _ROW_CACHE.get(key)
+    if hit is None:
+        if len(_ROW_CACHE) > 400:
+            _ROW_CACHE.clear()
+        lo = pos[None, :] - spans[:, None] * st + c
+        hit = (_count(U, W, np.full(len(pos), -1e9), pos), _count(U, W, pos + c, np.full(len(pos), 1e9)),
+               _count(U, W, lo, np.broadcast_to(pos, lo.shape)))
+        _ROW_CACHE[key] = hit
+    return hit
+
+
 def solve(lay, rows_U, rules, conn_x, mix=0.0):
     """기둥 줄 왼쪽 면 x 목록과 (기둥 없을 때 대수, 기둥 넣은 뒤 대수).
     mix > 0: 확장형 줄에 일반형을 섞어 더 넣을 수 있는 구획(engine._mix_ext)을 그 비중만큼 쳐 줌."""
@@ -99,21 +116,21 @@ def solve(lay, rows_U, rules, conn_x, mix=0.0):
     bad = np.zeros(N, bool)
     for xl, xr in conn_x:
         bad |= (pos < xr - TOL) & (pos + c > xl + TOL)
-    # 경계 값
+    # 경계 값. 줄마다 따로 세어 더함 — 다듬기(polish)는 비슷한 줄을 수백 번 다시 세므로 줄별 결과를 기억해 둠
     start = np.zeros(N)
     end = np.zeros(N)
     M = np.zeros((len(spans), N))
+    grid_key = (round(float(pos[0]), 6), N, st, smin, smax, c)
     for U, W, r in zip(rows_U, Ws, Y.rows):
         if not U:
             continue
-
-        def cnt(a, b):
-            n = _count(U, W, a, b)
-            return n + mix * (_count(U, rules.stall_w, a, b) - n) if mix > 0 and r["ext"] else n
-        start += cnt(np.full(N, -1e9), pos)
-        end += cnt(pos + c, np.full(N, 1e9))
-        for si, s in enumerate(spans):
-            M[si] += cnt(pos - s * st + c, pos)
+        s_, e_, m_ = _row_counts(grid_key, tuple(U), W, pos, spans, st, c)
+        if mix > 0 and r["ext"]:
+            s2, e2, m2 = _row_counts(grid_key, tuple(U), rules.stall_w, pos, spans, st, c)
+            s_, e_, m_ = s_ + mix * (s2 - s_), e_ + mix * (e2 - e_), m_ + mix * (m2 - m_)
+        start += s_
+        end += e_
+        M += m_
     n_pref = rules.stalls_per_bay[0] if rules.stalls_per_bay else 3
     pref = n_pref * rules.ext_w + c
     irr = 0.002 * np.abs(spans * st - pref)
