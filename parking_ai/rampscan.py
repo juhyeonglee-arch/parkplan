@@ -58,7 +58,9 @@ def candidates(site, cores, ramps, obstacles, idx, step=None, max_n=80):
 
 
 def _job(site, cores, ramps, obstacles, rules):
+    import dataclasses
     from . import engine
+    rules = dataclasses.replace(rules, polish=False)        # 자리끼리 비교만 하므로 마무리 다듬기는 생략(시간)
     try:
         res = engine.search(site, cores, ramps, obstacles, rules, log=lambda m: None, workers=1)
     except Exception:

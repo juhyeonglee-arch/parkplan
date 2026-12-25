@@ -26,6 +26,7 @@ def test_bench(name, art):
     record(f"bench_{name}", total=total, baseline=BASELINE[name], v16=BASELINE_V16[name], sec=sec,
            verified=v["total_legal"], upper=round(v["upper_bound"], 1), ratio=round(v["ratio"] * 100, 1),
            problems=len(v["problems"]), yspan=(ygap[0] if ygap else ""))
+    assert res[0]["stats"]["y_ok"], f"{name}: 기둥 간격(Y) {ygap} > 9.7m"
     assert v["ok"], f"{name}: 검증 실패 {v['problems'][:5]}"
     assert v["total_legal"] == total, f"{name}: 다시 센 법정 대수 {v['total_legal']} ≠ {total}"
     assert total >= BASELINE[name], f"{name}: {total}대 < 기준 {BASELINE[name]}대"

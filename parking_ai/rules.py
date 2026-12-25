@@ -50,12 +50,15 @@ class Rules:
     zone_search: bool = True      # 구역별 차로 방향(같이 쓰는 차로로 두 구역) 대안도 찾기
     edge_fill: bool = True        # 연결 차로 옆·코어·경사로 옆 자투리에 차로에 수직으로 구획 더 넣기
 
+    polish: bool = True           # 마무리 다듬기: 상위 안의 연결 차로를 1m 간격으로 옮겨 보며 최종 대수로 다시 고름
+
     # 구조 (2단계: 주차 배치를 정한 뒤 기둥을 배열)
     column_w: float = 0.7         # 기둥 크기 — 주차줄 방향(구획 사이에 들어가는 쪽)
     column_d: float = 0.5         # 기둥 크기 — 구획 깊이 방향
     column_inset: float = 0.0     # 차로 쪽 주차선에서 기둥을 안으로 들이는 거리
     span_min: float = 5.0         # 기둥 간격(중심 아님, 기둥 왼쪽 면 사이) 최소
     span_max: float = 9.0         # 기둥 간격 최대(구조 검토 값으로 바꾸기)
+    span_y_max: float = 9.7       # 차로를 건너는 방향 기둥 간격(중심 간)이 이보다 넓은 1안은 비슷한 대수(2% 안)의 좁은 안으로 바꿈
     span_step: float = 0.1        # 기둥 위치를 찾는 간격
     stalls_per_bay: tuple = (3,)  # 정형 기둥 간격(대수 × 확장형 너비 + 기둥) — 같은 대수면 이 간격에 가깝게
     bay_pitches: tuple = ()       # (예전 방식 호환용, 쓰지 않음)

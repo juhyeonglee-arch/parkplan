@@ -76,8 +76,9 @@ def _count(U, W, a, b):
     return tot
 
 
-def solve(lay, rows_U, rules, conn_x):
-    """기둥 줄 왼쪽 면 x 목록과 (기둥 없을 때 대수, 기둥 넣은 뒤 대수)."""
+def solve(lay, rows_U, rules, conn_x, mix=0.0):
+    """기둥 줄 왼쪽 면 x 목록과 (기둥 없을 때 대수, 기둥 넣은 뒤 대수).
+    mix > 0: 확장형 줄에 일반형을 섞어 더 넣을 수 있는 구획(engine._mix_ext)을 그 비중만큼 쳐 줌."""
     Y = lay.Y
     c = rules.column_w
     Ws = [(rules.ext_w if r["ext"] else rules.stall_w) for r in Y.rows]
@@ -102,13 +103,17 @@ def solve(lay, rows_U, rules, conn_x):
     start = np.zeros(N)
     end = np.zeros(N)
     M = np.zeros((len(spans), N))
-    for U, W in zip(rows_U, Ws):
+    for U, W, r in zip(rows_U, Ws, Y.rows):
         if not U:
             continue
-        start += _count(U, W, np.full(N, -1e9), pos)
-        end += _count(U, W, pos + c, np.full(N, 1e9))
+
+        def cnt(a, b):
+            n = _count(U, W, a, b)
+            return n + mix * (_count(U, rules.stall_w, a, b) - n) if mix > 0 and r["ext"] else n
+        start += cnt(np.full(N, -1e9), pos)
+        end += cnt(pos + c, np.full(N, 1e9))
         for si, s in enumerate(spans):
-            M[si] += _count(U, W, pos - s * st + c, pos)
+            M[si] += cnt(pos - s * st + c, pos)
     n_pref = rules.stalls_per_bay[0] if rules.stalls_per_bay else 3
     pref = n_pref * rules.ext_w + c
     irr = 0.002 * np.abs(spans * st - pref)

@@ -41,6 +41,7 @@ def main():
         r.ramp_mode = "none"
     res = engine.search(site, cores, ramps, obs, r)
     from . import critique
+    n_main = len(res)
     res = res + critique.improve(site, cores, ramps, obs, r, res)
     if r.zone_search:
         from . import zones
@@ -48,7 +49,7 @@ def main():
         if z is not None:
             res.append(z)
     critique.annotate(res)
-    best = max(res, key=lambda x: x["rank"])
+    best = max(res[:1] + res[n_main:], key=lambda x: x["rank"])
     print("피드백 (안 1):")
     for f_ in res[0]["stats"]["feedback"]:
         print(f"  - {f_['title']}" + "".join(f" → {a_['text']} {a_['total']}대({a_['diff']:+d})" for a_ in f_.get("alts", [])))

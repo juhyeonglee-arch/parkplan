@@ -767,8 +767,8 @@ def drawn_ramp(frame, rules):
 # ------------------------------------------------------------------ 탐색
 EFFORT = {
     "fast": dict(n_ang=1, ystep=1.0, xstep=1.0, top=6, final=3, ramp_top=10),
-    "normal": dict(n_ang=2, ystep=0.5, xstep=0.6, top=14, final=5, ramp_top=18),
-    "thorough": dict(n_ang=3, ystep=0.25, xstep=0.3, top=30, final=8, ramp_top=30),
+    "normal": dict(n_ang=2, ystep=0.5, xstep=0.6, top=14, final=5, ramp_top=18, polish=4, pol_iter=200),
+    "thorough": dict(n_ang=3, ystep=0.25, xstep=0.3, top=30, final=8, ramp_top=30, polish=8, pol_iter=500),
     # 경사로를 끌어 옮길 때: 격자 방향·주차 각도를 고정하고 빠르게
     "live": dict(n_ang=1, ystep=1.0, xstep=1.5, top=4, final=1, ramp_top=6),
 }
@@ -915,7 +915,14 @@ def _final_one(ctx, fr, fixed, ang, mask, y0, P, x0, ramp_top):
     S = circ.optimize(lay, rules, floors, None, max_iter=14)
     lay.apply(S)
     # 2단계: 기둥 배열 → 실제 도형
-    return realize(lay, floors, full)
+    res = realize(lay, floors, full)
+    if ang == 90 and Y.rows and any(r["ext"] for r in Y.rows):
+        # 확장형 줄에 일반형을 섞을 것을 내다본 기둥 배열도 해 보고 나은 쪽
+        for mix in (0.5, 0.9):
+            r2 = realize(lay, floors, full, mix)
+            if r2["rank"] > res["rank"]:
+                res = r2
+    return res
 
 
 def _job_est(ctx, item):
@@ -956,6 +963,11 @@ def _job_final0(ctx, item, ramp_top):
             if _ext_ok(r2):
                 return r2
     return res
+
+
+def _job_polish(res, floors, budget):
+    from . import polish
+    return polish.polish(res, floors, budget)
 
 
 def _ext_ok(res):
@@ -1125,10 +1137,36 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
                 picks.append(it)
         finals = _run(ex, _job_final, [(ctxs[it[7]], it, eff["ramp_top"]) for it in picks], stop,
                       lambda i, n: prog(3, i, n))
+        # 마무리 다듬기: 상위 안의 연결 차로를 1m 간격으로 옮겨 보며 최종 점수로 다시 고름
+        n_pol = eff.get("polish", 0) if eff["big"] <= 1.5 and full.polish and not gates else 0
+        if n_pol and finals and not (stop and stop()):
+            finals.sort(key=lambda r: r["rank"], reverse=True)
+            b0 = finals[0]["stats"]["total_legal"]
+            fl = max(1, full.floors)
+            seen, uniq, rest = set(), [], []
+            # 기둥 Y 간격이 기준 안인 안부터. 같은 배치를 여러 번 다듬지 않음
+            for r in sorted(finals, key=lambda r: (r["rank"][0], r["stats"]["y_ok"], r["rank"]), reverse=True):
+                st = r["stats"]
+                sig = (st["total_legal"], st["grid_angle"], tuple(st["spans"]), st["columns"], round(r["drive"].area, 1))
+                (rest if sig in seen or len(uniq) >= n_pol else uniq).append(r)
+                seen.add(sig)
+            pol = _run(ex, _job_polish, [(r, fl, eff["pol_iter"]) for r in uniq], stop)
+            if len(pol) == len(uniq):
+                finals = pol + rest
+                b1 = max(pol, key=lambda r: r["rank"])["stats"]["total_legal"]
+                log(f"마무리 다듬기(연결 차로 옮겨 보기): {b0} → {b1}대")
     finally:
         if ex is not None and own:
             ex.shutdown(wait=False, cancel_futures=True)
     finals.sort(key=lambda r: r["rank"], reverse=True)
+    if finals and not finals[0]["stats"]["y_ok"]:
+        # 1안의 기둥 Y 간격이 기준(9.7m)보다 넓으면, 대수가 거의 같은(2% 안) 기준 안쪽 안을 앞에 둠
+        top_ = finals[0]
+        for r in finals[1:]:
+            if r["stats"]["y_ok"] and r["rank"][0] == top_["rank"][0] \
+                    and r["stats"]["total_legal"] >= 0.98 * top_["stats"]["total_legal"]:
+                finals.insert(0, finals.pop(next(i for i, q in enumerate(finals) if q is r)))
+                break
     for i, r in enumerate(finals):
         st = r["stats"]
         cs = st["circulation"]
@@ -1199,14 +1237,14 @@ def _mk(kind, poly, ridx, seg, x, W, L, side, ang=90, lean=1, piece=None):
                 into=_into(side, ang, lean), ev=False, piece=piece)
 
 
-def _place_90(lay, full, drive_u):
+def _place_90(lay, full, drive_u, mix=0.0):
     """2단계(직각 주차): 기둥 줄 DP → 구획 채우기 → 경형 채우기 → 기둥."""
     fr, Y = lay.frame, lay.Y
     region = lay.region
     rows = Y.rows
     rows_U = columns.usable_rows(lay, lay.S, lay.roots, lay.main)
     conn_x = [(pc["xl"], pc["xr"]) for k in lay.S for pc in lay.conn[k]]
-    lines, free, _ = columns.solve(lay, rows_U, full, conn_x)
+    lines, free, _ = columns.solve(lay, rows_U, full, conn_x, mix)
     placed, rest = columns.pack(rows_U, full, Y, lines)
     stalls = []
     for ridx, seg, x, kind, W, lo, hi in placed:
@@ -1354,7 +1392,7 @@ def _counts(sts):
     return n
 
 
-def _accessible(stalls, lay, full, floors, rows):
+def _accessible(stalls, lay, full, floors, rows, extra=0):
     """장애인 구획(B1 에만): 기둥 사이 조각(piece) 안의 일반·확장형 구획을 3.3m 구획으로 바꿈.
 
     v1.6 까지는 코어에서 가까운 조각부터 통째로 바꿔, 조각에 남는 폭이 모자라면 구획을 잃었다
@@ -1362,7 +1400,8 @@ def _accessible(stalls, lay, full, floors, rows):
     - 후보: 코어에서 가장 가까운 조각 거리 + acc_near(기본 8m, 차로 하나 건너) 안의 조각
     - 고르는 순서: (잃는 대수, 확장형 비율을 깎는지, 코어까지 거리) 가 작은 것
     - 조각 안 남는 폭(0.3~1.2m)을 쓰면 잃지 않고 바꿀 수 있다(2.5m → 3.3m 는 0.8m 더 필요).
-    후보 안에서 필요 대수를 못 채우면 거리 제한 없이 같은 기준으로 더 고른다."""
+    후보 안에서 필요 대수를 못 채우면 거리 제한 없이 같은 기준으로 더 고른다.
+    extra: 뒤에 구획이 더 늘어날 것(_mix_ext)을 내다보고 더 두는 장애인 구획 수."""
     fr = lay.frame
     groups = {}
     for idx, s_ in enumerate(stalls):
@@ -1410,6 +1449,7 @@ def _accessible(stalls, lay, full, floors, rows):
         while True:
             tot = legal_count(cnt, full) + others
             need = math.ceil(full.acc_ratio * tot - 1e-9) if tot >= full.acc_min_total else 0
+            need += extra
             if n_acc >= need:
                 break
             phys = cnt["N"] + cnt["E"] + cnt["C"] + cnt["A"] + others_phys
@@ -1441,6 +1481,7 @@ def _accessible(stalls, lay, full, floors, rows):
             n_acc += 1
         tot = legal_count(cnt, full) + others
         need = math.ceil(full.acc_ratio * tot - 1e-9) if tot >= full.acc_min_total else 0
+        need += extra
         if n_acc >= need:
             break
 
@@ -1455,14 +1496,84 @@ def _accessible(stalls, lay, full, floors, rows):
         for j in range(g["k"]):
             x = g["x0"] + j * full.acc_w
             cur.append(_mk("A", _stall_poly(x, _front(r), r["front"], full.acc_w, full.acc_l, 90, 1), ridx, seg, x,
-                           full.acc_w, full.acc_l, r["front"]))
+                           full.acc_w, full.acc_l, r["front"], piece=g["key"]))
         x_rest = g["x0"] + g["k"] * full.acc_w
         L = full.ext_l if g["ext"] else full.stall_l
         for j in range(n_of(g, g["k"]) - g["k"]):
             x = x_rest + j * g["W"]
             cur.append(_mk("E" if g["ext"] else "N", _stall_poly(x, _front(r), r["front"], g["W"], L, 90, 1), ridx, seg, x,
-                           g["W"], L, r["front"]))
+                           g["W"], L, r["front"], piece=g["key"]))
     return [s_ for i, s_ in enumerate(stalls) if i not in rm] + cur
+
+
+def _mix_ext(floor_lists, reps, full, rows):
+    """확장형 줄에 일반형 섞기: 기둥 사이 폭이 확장형 n 대에는 남고 n+1 대에는 모자랄 때,
+    확장형 몇 대를 일반형(2.5m)으로 바꿔 한 대 더 넣는다(예: 7.6m = 확장형 2대 → 확장형 1 + 일반 2).
+    전체 확장형 비율(30%)이 지켜지는 만큼만, 확장형을 적게 잃는 자리부터 바꾼다.
+    floor_lists: 서로 다른 층의 구획 목록, reps: 그 층이 몇 개인지. 반환: 바꾼 목록들."""
+    W0, W1 = full.stall_w, full.ext_w
+    lists = [list(sts) for sts in floor_lists]
+    if W1 <= W0 + TOL:
+        return lists
+    phys = sum(len(sts) * m for sts, m in zip(lists, reps))
+    ext = sum(sum(1 for s_ in sts if s_["kind"] == "E") * m for sts, m in zip(lists, reps))
+    cand = []
+    for fi, sts in enumerate(lists):
+        if not reps[fi]:
+            continue
+        groups = {}
+        for i, s_ in enumerate(sts):
+            if s_["kind"] == "E" and s_.get("piece"):
+                groups.setdefault(s_["piece"], []).append(i)
+        sb = [s_["poly"].bounds for s_ in sts]
+        for key, idxs in groups.items():
+            ridx, _, _, end = key
+            x0 = min(sts[i]["x"] for i in idxs)
+            ya, yb = rows[ridx]["ya"], rows[ridx]["yb"]
+            own = set(idxs)
+            for j, b in enumerate(sb):      # 남는 폭에 이미 놓인 구획(자투리 채우기) 앞까지만
+                if j not in own and b[1] < yb - 1e-3 and b[3] > ya + 1e-3 and b[2] > x0 + 1e-3 and b[0] < end:
+                    end = max(x0, b[0])
+            n = int(math.floor((end - x0) / W0 + 1e-7))
+            if n <= len(idxs):
+                continue
+            ne = min(len(idxs), int(math.floor((end - x0 - n * W0) / (W1 - W0) + 1e-7)))
+            cand.append((len(idxs) - ne, fi, key, idxs, x0, n, ne))
+    cand.sort(key=lambda t: (t[0] / (t[5] - len(t[3])), t[1], t[4], t[2]))
+    drop = [set() for _ in lists]
+    for lost, fi, key, idxs, x0, n, ne in cand:
+        m = reps[fi]
+        p2, e2 = phys + (n - len(idxs)) * m, ext - lost * m
+        if p2 >= full.ext_threshold and e2 < full.ext_ratio * p2 - 1e-9:
+            continue
+        phys, ext = p2, e2
+        r = rows[key[0]]
+        drop[fi].update(idxs)
+        x = x0
+        for j in range(n):
+            k, W, L = ("E", W1, full.ext_l) if j < ne else ("N", W0, full.stall_l)
+            lists[fi].append(_mk(k, _stall_poly(x, _front(r), r["front"], W, L, 90, 1), key[0], key[1], x, W, L,
+                                 r["front"], piece=key))
+            x += W
+    return [[s_ for i, s_ in enumerate(sts) if i not in d] for sts, d in zip(lists, drop)]
+
+
+def _acc_and_mix(stalls, lay, full, floors, rows):
+    """장애인 구획(B1) → 확장형 줄에 일반형 섞기. 섞어서 늘어난 대수 때문에 장애인 구획이 모자라면 하나 더 두고 다시.
+    반환: (B1 구획, 나머지 층 구획)"""
+    best = None
+    for extra in range(3):
+        acc = _accessible(stalls, lay, full, floors, rows, extra) if full.acc_ratio > 0 else list(stalls)
+        a2, s2 = _mix_ext([acc, stalls], [1, floors - 1], full, rows)
+        n1, nb = _counts(a2), _counts(s2)
+        tot = legal_count(n1, full) + (floors - 1) * legal_count(nb, full)
+        need = math.ceil(full.acc_ratio * tot - 1e-9) if tot >= full.acc_min_total else 0
+        ok = n1["A"] >= need
+        if best is None or (ok, tot) > best[0]:
+            best = ((ok, tot), a2, s2)
+        if ok:
+            break
+    return best[1], best[2]
 
 
 def _mark_ev(sts, full, ramp_pt, need):
@@ -1478,7 +1589,7 @@ def _mark_ev(sts, full, ramp_pt, need):
     return out
 
 
-def realize(lay: Layout, floors, full: Rules = None):
+def realize(lay: Layout, floors, full: Rules = None, mix=0.0):
     """1단계 결과(기둥 없는 배치·동선) → 2단계 기둥 배열 → 실제 도형·법규 확인·동선 지표."""
     full = full or lay.rules
     fr, Y = lay.frame, lay.Y
@@ -1501,7 +1612,7 @@ def realize(lay: Layout, floors, full: Rules = None):
     drive_u = unary_union(drive + links).intersection(lay.base_region) if (drive or links) else Polygon()
 
     if ang == 90:
-        stalls, cols, grid, ph = _place_90(lay, full, drive_u)
+        stalls, cols, grid, ph = _place_90(lay, full, drive_u, mix)
     else:
         stalls, cols, grid, ph = _place_angled(lay, full, drive_u)
 
@@ -1534,7 +1645,10 @@ def realize(lay: Layout, floors, full: Rules = None):
         else:
             arrows = []          # 양방 차로면 화살표 없음
 
-    acc_stalls = _accessible(stalls, lay, full, floors, rows) if (full.acc_ratio > 0 and ang == 90) else list(stalls)
+    if ang == 90:
+        acc_stalls, stalls = _acc_and_mix(stalls, lay, full, floors, rows)
+    else:
+        acc_stalls = list(stalls)
 
     # 전기차
     ramp_pt = None
@@ -1602,8 +1716,10 @@ def realize(lay: Layout, floors, full: Rules = None):
         checks.append(dict(item="기둥 간격", need=f"{full.span_min:.1f}~{full.span_max:.1f}m (기둥 {full.column_w * 1000:.0f}×{full.column_d * 1000:.0f})",
                            have=f"{min(grid['spans']):.1f}~{max(grid['spans']):.1f}m", ok=max(grid["spans"]) <= full.span_max + 1e-6))
     ys_ = sorted(grid.get("ys") or [])
+    y_ok = 1
     if len(ys_) > 1:
         ygap = max(b - a for a, b in zip(ys_, ys_[1:]))
+        y_ok = 1 if ygap <= full.span_y_max + 0.01 else 0
         checks.append(dict(item="기둥 간격(Y)", need="차로를 건너는 방향 · 구조 검토 값과 비교",
                            have=f"최대 {ygap:.1f}m (기둥 중심 간)",
                            ok=True))
@@ -1648,7 +1764,7 @@ def realize(lay: Layout, floors, full: Rules = None):
         columns=len(cols), links=len(lay.S), spans=grid["spans"],
         phase=dict(no_columns=ph["free"], with_columns=ph["after"], column_loss=ph["free"] - ph["after"], edge_fill=ph.get("fill", 0)),
         circulation=csum, score=round(score, 1),
-        checks=checks,
+        checks=checks, y_ok=y_ok,
         need_floors=(math.ceil(full.target_total / max(legal[-1], 1)) if full.target_total else None),
     )
     return dict(frame=fr, layout=lay, rules=full, stalls_b1=acc_stalls, stalls=stalls, columns=cols,
