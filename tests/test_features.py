@@ -28,6 +28,18 @@ def test_zones_sample(art):
     assert z["stats"]["total_legal"] >= 208
 
 
+def test_zones_small_zone_ratio():
+    """한 구역이 50대 미만이어도 합친 뒤 확장형 30%·장애인 비율을 지켜야 한다(v1.9 까지 30대 < 33대로 모자랐음)."""
+    from parking_ai import verify
+    site, cores, ramps, kw = CASES["sample"]
+    z = zones.search_zones(site, cores, ramps, [], Rules(effort="normal", circ_weight=1.0, floors=1, **kw))
+    assert z is not None and z["rank"][0] == 1
+    v = verify.check_all(z)
+    record("zones_sample_1f", total=z["stats"]["total_legal"], baseline=106, problems=len(v["problems"]))
+    assert v["ok"], f"검증 실패 {v['problems'][:5]}"
+    assert z["stats"]["total_legal"] >= 106
+
+
 def test_oneway_big(art):
     site, cores, ramps, _ = CASES["big"]
     got = {}

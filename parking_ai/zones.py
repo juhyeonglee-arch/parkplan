@@ -9,6 +9,7 @@
 """
 import dataclasses
 import math
+import os
 import time
 
 from shapely import affinity
@@ -353,6 +354,32 @@ def merge(site, cores, ramps, obstacles, full, parts, gate, log=print):
 
 
 # ------------------------------------------------------------------ 찾기
+POLISH_ITER = 200       # 구역마다 다듬을 때 실제 도형으로 세어 볼 횟수(방식마다)
+
+
+def _polish_pair(site, cores, ramps, obstacles, rules, best, gate, stop, executor, log):
+    """고른 두 구역을 각각 다듬고, 다듬기 전·후를 섞어 합친 것 중 가장 좋은 것. 나빠지면 원래 안 그대로.
+    (구역을 고르기 전에 다듬으면 고르는 짝이 바뀌어 합친 대수가 줄 수 있어, 고른 뒤에만 다듬음)"""
+    ex = executor if executor is not None else engine._executor(max(1, min(4, os.cpu_count() or 2)))
+    try:
+        jobs = [(R, max(1, rules.floors), POLISH_ITER, mode) for R in best["pair"] for mode in (False, True)]
+        out = engine._run(ex, engine._job_polish, jobs, stop)
+    finally:
+        if executor is None and ex is not None:
+            ex.shutdown(wait=False, cancel_futures=True)
+    if len(out) != len(jobs):
+        return best
+    A, B = best["pair"]
+    for a in [A] + out[:2]:
+        for b in [B] + out[2:]:
+            if a is A and b is B:
+                continue
+            m = merge(site, cores, ramps, obstacles, rules, [a, b], gate, log=log)
+            if m["rank"] > best["rank"]:
+                best = m
+    return best
+
+
 def search_zones(site, cores, ramps, obstacles, rules, base_total=None, log=print, stop=None, executor=None,
                  max_cuts=None):
     """두 구역으로 나눈 안 중 가장 좋은 것 하나 (없으면 None)."""
@@ -368,7 +395,14 @@ def search_zones(site, cores, ramps, obstacles, rules, base_total=None, log=prin
     th = _theta_of(u)
     small = site.area <= 20000
     gas = (round(th, 3), round((th + 90) % 180, 3))
-    r_fast = dataclasses.replace(rules, effort="fast", grid_angles=gas, wall_rows=(), wall_search=False)
+    # 확장형·장애인 비율은 대지 전체 대수로 따지므로, 전체가 기준 대수를 넘을 것 같으면 작은 구역에도 비율을 지키게 함
+    # (전에는 49대짜리 구역이 '50대 미만'으로 빠져 합친 뒤 확장형 30%가 모자랐음)
+    guess = base_total or site.area / 40.0 * rules.floors
+    if guess >= rules.ext_threshold:
+        rules_z = dataclasses.replace(rules, ext_threshold=0, acc_min_total=0)
+    else:
+        rules_z = rules
+    r_fast = dataclasses.replace(rules_z, effort="fast", grid_angles=gas, wall_rows=(), wall_search=False)
 
     def run_cut(cut, r_z):
         za, zb, gate, t = cut
@@ -383,22 +417,25 @@ def search_zones(site, cores, ramps, obstacles, rules, base_total=None, log=prin
             if not res or res[0]["rank"][0] != 1:
                 return None
             parts.append(res)
-        # 두 구역 방향이 다른 조합 중 대수 합이 가장 큰 것 (같은 방향이면 기존 안과 다를 게 없음)
-        cands = []
-        for ra in parts[0][:4]:
-            for rb in parts[1][:4]:
-                if abs(ra["stats"]["grid_angle"] - rb["stats"]["grid_angle"]) % 180 > 1:
-                    cands.append((ra["stats"]["total_legal"] + rb["stats"]["total_legal"], ra, rb))
-        if not cands:
+        # 두 구역 방향이 다른 조합을 모두 합쳐 보고, 합친 결과의 법규·점수가 가장 좋은 것
+        # (같은 방향이면 기존 안과 다를 게 없음)
+        m = None
+        for a_ in parts[0][:4]:
+            for b_ in parts[1][:4]:
+                if abs(a_["stats"]["grid_angle"] - b_["stats"]["grid_angle"]) % 180 <= 1:
+                    continue
+                try:
+                    c = merge(site, cores, ramps, obstacles, rules, [a_, b_], gate, log=log)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    log(f"  합치기 실패: {e}")
+                    continue
+                if m is None or c["rank"] > m["rank"]:
+                    m, ra, rb = c, a_, b_
+        if m is None:
             return None
-        _, ra, rb = max(cands, key=lambda c: c[0])
-        try:
-            m = merge(site, cores, ramps, obstacles, rules, [ra, rb], gate, log=log)
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            log(f"  합치기 실패: {e}")
-            return None
+        m["pair"] = (ra, rb)
         log(f"  나눈 자리 {t:.0f}: A {ra['stats']['total_legal']} + B {rb['stats']['total_legal']} → "
             f"{m['stats']['total_legal']}대 ({m['stats']['zone_text']})")
         return m
@@ -412,11 +449,20 @@ def search_zones(site, cores, ramps, obstacles, rules, base_total=None, log=prin
         if m is not None and (best is None or m["rank"] > best["rank"]):
             best, best_cut = m, cut
     if best_cut is not None and small and rules.effort != "fast" and not (stop and stop()):
-        r_full = dataclasses.replace(rules, effort="normal" if rules.effort != "thorough" else "normal",
+        r_full = dataclasses.replace(rules_z, effort="normal" if rules.effort != "thorough" else "normal",
                                      grid_angles=gas, wall_rows=(), wall_search=True)
         m = run_cut(best_cut, r_full)
         if m is not None and m["rank"] > best["rank"]:
             best = m
+    if best is not None and rules.polish and rules.effort not in ("fast", "live") and small and not (stop and stop()):
+        n0 = best["stats"]["total_legal"]
+        best = _polish_pair(site, cores, ramps, obstacles, rules, best, best_cut[2], stop, executor, log)
+        log(f"  구역 다듬기: {n0} → {best['stats']['total_legal']}대")
+    if best is not None:
+        best.pop("pair", None)
+    if best is not None and not best["rank"][0]:
+        log("구역별 방향: 합친 결과가 법규를 못 지켜 대안으로 넣지 않음")
+        best = None
     if best is not None and base_total and best["stats"]["total_legal"] < base_total - max(2, 0.03 * base_total):
         log(f"구역별 방향: 최고 {best['stats']['total_legal']}대로 안 1({base_total}대)보다 많이 적어 대안으로 넣지 않음")
         best = None
