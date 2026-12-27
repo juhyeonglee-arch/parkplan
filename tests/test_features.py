@@ -2,11 +2,12 @@
 import math
 import os
 
+import pytest
 from shapely.geometry import Polygon
 
 from conftest import record
 from sites import CASES
-from parking_ai import critique, export, zones
+from parking_ai import critique, export, verify, zones
 from parking_ai.engine import search
 from parking_ai.rules import Rules
 
@@ -21,7 +22,6 @@ def test_zones_sample(art):
     export.plan_png(z, os.path.join(art, "zones_sample.png"), 0)
     # v1.6 기준 220 은 겹친 구획 1개(장애인 구획 바꾼 뒤 남은 구획이 경형과 겹침)를 센 값이었다 — 검증기로 확인.
     # v1.7 에서 겹침을 고친 뒤 실제 대수는 219. 2026-12-16 경형 채우기 기본 끔 → 208.
-    from parking_ai import verify
     v = verify.check_all(z)
     record("zones_sample", total=z["stats"]["total_legal"], baseline=208, problems=len(v["problems"]))
     assert v["ok"], f"검증 실패 {v['problems'][:5]}"
@@ -49,6 +49,8 @@ def test_oneway_big(art):
             b = search(site, cores, ramps=ramps, rules=r, log=lambda m: None)[0]
             got[(ang, two)] = b["stats"]["total_legal"]
             assert b["stats"]["total_legal"] > 0
+            v = verify.check_all(b)
+            assert v["ok"], v["problems"][:5]
             if two:
                 assert len(b["arrows"]) > 0
             export.plan_png(b, os.path.join(art, f"oneway_{ang}_{'일방' if two else '양방'}.png"), 0)
@@ -56,6 +58,22 @@ def test_oneway_big(art):
     # 일방통행은 양방향보다 많을 수 없다(경사로로 되돌아 나올 수 없는 구획을 뺌)
     assert got[(60, True)] <= got[(60, False)]
     assert got[(45, True)] <= got[(45, False)]
+
+
+@pytest.mark.parametrize("ang,two,base", [(60, False, 175), (60, True, 154), (45, False, 164), (45, True, 144)])
+def test_angled_accessible(ang, two, base, art):
+    """비스듬한 주차도 장애인 구획·확장형 비율을 지키고, 모든 구획이 앞으로 나갈 수 있는지."""
+    site, cores, ramps, kw = CASES["sample"]
+    r = Rules(effort="fast", floors=2, park_angles=(ang,), two_entrances=two, zone_search=False, **kw)
+    b = search(site, cores, ramps=ramps, rules=r, log=lambda m: None)[0]
+    v = verify.check_all(b)
+    name = f"angled_{ang}_{'일방' if two else '양방'}"
+    record(name, total=b["stats"]["total_legal"], baseline=base, problems=len(v["problems"]))
+    export.plan_png(b, os.path.join(art, name + ".png"), 0)
+    assert v["ok"], v["problems"][:5]
+    assert not [c for c in b["stats"]["checks"] if not c["ok"]]
+    assert sum(s["kind"] == "A" for s in b["stalls_b1"]) > 0
+    assert b["stats"]["total_legal"] >= base
 
 
 def test_curved_ramp_radius_check():

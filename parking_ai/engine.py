@@ -347,7 +347,7 @@ class Layout:
                 # 비스듬한 주차는 줄을 따라 이어서 깔고, 기둥은 줄 뒤쪽 삼각 틈에 둔다
                 e, p = W * sa + L * ca, W / sa
                 lean = 1 if r["aisle"] % 2 == 0 else -1
-                f0, f1 = (0.0, W * sa) if lean > 0 else (e - W * sa, e)
+                f0, f1 = _front_span(W, L, ang, lean)
                 n = int(math.ceil((maxx - base) / p)) + 1
                 xs = base + x0 * 0 + np.arange(n) * p
                 ks = np.floor((xs - base) / P).astype(int)
@@ -1250,6 +1250,25 @@ def _stall_poly(x, y_front, side, W, L, ang, lean):
     return Polygon([(q[0] - mx + x, q[1] - yref + y_front) for q in pts])
 
 
+def _front_span(W, L, ang, lean):
+    """비스듬한 구획이 차로 경계에서 차지하는 x 범위(구획 x 범위의 시작 기준): 뒤로 물러난 앞 모서리에서 곧게 나간 점까지."""
+    a = math.radians(ang)
+    p, e = W / math.sin(a), W * math.sin(a) + L * math.cos(a)
+    return (W * math.sin(a) - p, W * math.sin(a)) if lean > 0 else (e - W * math.sin(a), e - W * math.sin(a) + p)
+
+
+def _with_exit(poly, into):
+    """구획 + 앞에서 차로까지 곧게 나가는 길(직각 구획은 그대로)."""
+    ux, uy = into
+    if min(abs(ux), abs(uy)) < 1e-6:
+        return poly
+    cs = list(poly.exterior.coords)[:4]
+    a, b = sorted(cs, key=lambda q: q[0] * ux + q[1] * uy)[:2]          # 앞 변의 두 꼭짓점
+    q = max((a, b), key=lambda t: t[1] * (1 if uy > 0 else -1))         # 차로에서 물러난 쪽
+    d = math.dist(a, b) * abs(ux / uy)
+    return shapely.MultiPoint(cs + [(q[0] - ux * d, q[1] - uy * d)]).convex_hull
+
+
 def _into(side, ang, lean):
     """구획에 차가 들어가는 방향(프레임 좌표)."""
     if ang == 90:
@@ -1606,6 +1625,108 @@ def _acc_and_mix(stalls, lay, full, floors, rows):
     return best[1], best[2]
 
 
+def _accessible_angled(stalls, cols, lay, full, floors, rows, drive_u):
+    """비스듬한 주차의 장애인 구획(B1): 3.3m 구획 1~3개를 줄(또는 연결 차로 옆 자투리 자리)에 놓아 보고, 겹치는 구획을 뺌.
+
+    3.3m 구획은 같은 각도에서 줄보다 깊어 등을 맞댄 줄에 걸릴 수 있으므로, 폭 계산 대신 실제 도형으로 겹침을 센다.
+    고르는 순서: 확장형 비율을 깨는지 → 한 대당 잃는 대수 → 코어까지 거리. 코어 가까운 곳(가장 가까운 자리 + acc_near)부터 봄."""
+    if not stalls:
+        return []
+    fr, Y, region = lay.frame, lay.Y, lay.base_region
+    ang = Y.ang
+    sa, ca = math.sin(math.radians(ang)), math.cos(math.radians(ang))
+    W, L = full.acc_w, full.acc_l
+    pitch, e = W / sa, W * sa + L * ca
+    minx, miny, maxx, maxy = fr.bounds
+    rm = lay.roots[lay.main]
+    cand = []           # (도형들, 구획 만들 정보)
+    for ridx, r in enumerate(rows):
+        ivs = [(a0, a1) for nid, (ai, a0, a1) in enumerate(lay.nodes) if ai == r["aisle"] and lay.roots[nid] == rm]
+        if not ivs:
+            continue
+        lean = 1 if r["aisle"] % 2 == 0 else -1
+        f0, f1 = _front_span(W, L, ang, lean)
+        for x in np.arange(minx, maxx - e, 0.2):
+            for k in (1, 2, 3):
+                xs = [float(x) + j * pitch for j in range(k)]
+                if any(a0 - TOL <= xs[0] + f0 and xs[-1] + f1 <= a1 + TOL for a0, a1 in ivs):
+                    cand.append([(_stall_poly(q, _front(r), r["front"], W, L, ang, lean), ridx, q, r["front"], ang, lean, None) for q in xs])
+    for s_ in stalls:                       # 연결 차로 옆에 수직으로 놓인 자투리 구획 자리
+        if s_["row"] < 10 ** 6:
+            continue
+        ux, uy = s_["into"]
+        c = s_["poly"].centroid
+        fx, fy = c.x - ux * s_["L"] / 2, c.y - uy * s_["L"] / 2     # 앞 변 가운데
+        for d in np.arange(-1.0, 1.01, 0.1):
+            mx, my = fx - uy * d, fy + ux * d
+            h = W / 2
+            pg = Polygon([(mx - uy * h, my + ux * h), (mx + uy * h, my - ux * h),
+                          (mx + uy * h + ux * L, my - ux * h + uy * L), (mx - uy * h + ux * L, my + ux * h + uy * L)])
+            front = shapely.LineString([(mx - uy * h, my + ux * h), (mx + uy * h, my - ux * h)])
+            if front.intersection(drive_u.buffer(0.02)).length >= W - 0.05:
+                cand.append([(pg, 10 ** 6, float(pg.centroid.x), 1, 90, 1, (ux, uy))])
+    if not cand:
+        return list(stalls)
+    # 겹침은 앞에서 차로로 나가는 길까지 넣어서 봄(서로 앞을 막지 않게)
+    foot = [[_with_exit(c[0], c[6] or _into(c[3], c[4], c[5])) for c in cs] for cs in cand]
+    groups = np.array([unary_union(g) if len(g) > 1 else g[0] for g in foot], dtype=object)
+    inner = shapely.buffer(groups, -2e-3, quad_segs=1)
+    blk = unary_union([drive_u] + list(cols) + list(fr.cores) + list(lay.aprons)
+                      + ([lay.ramp["poly"]] if lay.ramp is not None else []))
+    ok = shapely.contains(region, inner) & ~shapely.intersects(inner, blk)
+    core_u = unary_union(fr.cores) if fr.cores else None
+    polys = np.array([_with_exit(s_["poly"], s_["into"]) for s_ in stalls], dtype=object)
+    hits = {}
+    gi, si = shapely.STRtree(polys).query(inner, predicate="intersects")
+    for g, s in zip(gi, si):
+        hits.setdefault(int(g), set()).add(int(s))
+    items = []
+    for i in np.nonzero(ok)[0]:
+        if i in hits:                       # 살아 있는 구획 자리만(일방통행으로 뺀 자리는 쓰지 않음)
+            items.append((int(i), hits[i], groups[i].distance(core_u) if core_u is not None else 0.0))
+    if not items:
+        return list(stalls)
+    base = _counts(stalls)
+    n_all = legal_count(base, full) * floors
+    ext_all = base["E"] * floors
+    removed, chosen, n_acc = set(), [], 0
+    d_near = min(d for _, _, d in items)
+    for limit in (d_near + full.acc_near, float("inf")):
+        while True:
+            tot = n_all - len(removed) + n_acc
+            need = math.ceil(full.acc_ratio * tot - 1e-9) if tot >= full.acc_min_total else 0
+            if n_acc >= need:
+                break
+            best = None
+            for i, hs, d in items:
+                k = len(cand[i])
+                if d > limit + TOL or n_acc + k > need or any(inner[i].intersects(groups[j]) for j in chosen):
+                    continue
+                new = hs - removed
+                loss = len(new) - k
+                ext = ext_all - sum(1 for j in removed | new if stalls[j]["kind"] == "E")
+                bad = 1 if tot - loss >= full.ext_threshold and ext < full.ext_ratio * (tot - loss) - 1e-9 else 0
+                sc = (bad, round(loss / k, 3), round(d, 1), -k)
+                if best is None or sc < best[0]:
+                    best = (sc, i, new, k)
+            if best is None:
+                break
+            _, i, new, k = best
+            removed |= new
+            chosen.append(i)
+            n_acc += k
+        if n_acc >= need:
+            break
+    out = [s_ for j, s_ in enumerate(stalls) if j not in removed]
+    for i in chosen:
+        for pg, ridx, x, side, a_, lean, into in cand[i]:
+            s_ = _mk("A", pg, ridx, -1, x, W, L, side, a_, lean)
+            if into is not None:
+                s_["into"] = into
+            out.append(s_)
+    return out
+
+
 def _mark_ev(sts, full, ramp_pt, need):
     """전기차 전용구획: 경사로 가까운 확장형부터(없으면 일반). 같은 도형, 표시만."""
     out = [dict(s_) for s_ in sts]
@@ -1651,7 +1772,7 @@ def realize(lay: Layout, floors, full: Rules = None, mix=0.0):
     if full.edge_fill:
         lanes = unary_union(drive + [box(pc["xl"], pc["y0"], pc["xr"], pc["y1"]) for k in lay.S for pc in lay.conn[k]])
         lanes = lanes.intersection(lay.base_region) if not lanes.is_empty else lanes
-        blk = [s_["poly"] for s_ in stalls] + list(cols) + list(fr.cores) + list(lay.aprons) + [drive_u]
+        blk = [_with_exit(s_["poly"], s_["into"]) for s_ in stalls] + list(cols) + list(fr.cores) + list(lay.aprons) + [drive_u]
         if lay.ramp is not None:
             blk.append(lay.ramp["poly"])
         cnt = _counts(stalls)
@@ -1677,6 +1798,8 @@ def realize(lay: Layout, floors, full: Rules = None, mix=0.0):
 
     if ang == 90:
         acc_stalls, stalls = _acc_and_mix(stalls, lay, full, floors, rows)
+    elif full.acc_ratio > 0:
+        acc_stalls = _accessible_angled(stalls, cols, lay, full, floors, rows, drive_u)
     else:
         acc_stalls = list(stalls)
 

@@ -4,7 +4,7 @@
 - 구획 크기: 종류별 최소 너비·길이(주차장법 시행규칙 제3조) 이상인지
 - 대지 안: 구획이 주차 가능 영역(경계 안 − 코어·장애물·그린 경사로) 안에 있는지
 - 겹침: 구획끼리, 구획과 기둥·차로가 겹치지 않는지
-- 진입: 구획 앞(짧은 변 하나)이 차로에 닿는지
+- 진입: 구획 앞(짧은 변 하나)이 차로에 닿는지. 비스듬한 구획은 앞에서 차로까지 곧게 나갈 길이 비어 있는지
 - 차로 너비: 차로 띠 너비가 주차 각도별 기준 이상인지
 - 비율: 확장형 30%, 장애인 비율, 경형 인정 한도로 법정 대수를 다시 셈
 - 이론 상한: 기둥 없는 이상적 직각 모듈(구획 2줄 + 차로 1줄)로 주차 면적을 꽉 채웠을 때 대수
@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 import shapely
+from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 TOL = 0.02          # 길이 허용 오차 m (도형 반올림)
@@ -39,6 +40,26 @@ def upper_bound(res):
     r = res["rules"]
     per = r.stall_w * (2 * r.stall_l + r.aisle_90) / 2
     return res["stats"]["park_area"] / per, per
+
+
+def _angled_access(s, i, polys, tree, cols, drive):
+    """비스듬한 구획: 앞 변을 나가는 방향으로 밀어 차로까지 가는 길(사다리꼴)이 다른 구획·기둥과 겹치지 않는지."""
+    ux, uy = s["into"]
+    cs = list(s["poly"].exterior.coords)[:4]
+    a, b = sorted(cs, key=lambda p: p[0] * ux + p[1] * uy)[:2]         # 들어가는 방향으로 가장 앞의 두 꼭짓점
+    w = math.dist(a, b)
+    reach = w * 1.05 + 0.1                                             # 45°일 때 앞 변 뒤쪽 꼭짓점에서 차로까지 = 너비
+    sweep = Polygon([a, b, (b[0] - ux * reach, b[1] - uy * reach), (a[0] - ux * reach, a[1] - uy * reach)])
+    for p in (a, b):                                                   # 양쪽 모서리에서 곧게 나가면 차로에 닿아야 함
+        if not LineString([p, (p[0] - ux * reach, p[1] - uy * reach)]).intersects(drive):
+            return False
+    path = sweep.difference(drive)                                     # 차로에 닿기 전까지만
+    path = max(getattr(path, "geoms", [path]), key=lambda g: g.area) if not path.is_empty else path
+    if path.is_empty:
+        return True
+    if any(j != i and polys[j].intersection(path).area > OVL for j in tree.query(path, predicate="intersects")):
+        return False
+    return all(c.intersection(path).area <= OVL for c in cols)
 
 
 def check(res, floor=0):
@@ -88,9 +109,16 @@ def check(res, floor=0):
 
     # 4. 진입: 구획 둘레가 차로에 닿는 길이 ≥ 구획 너비의 절반
     no_access = 0
+    lay_ang = res["stats"]["park_angle"]
     if n and drive is not None and not drive.is_empty:
         db = drive.buffer(0.05)
         for i, s in enumerate(sts):
+            ux, uy = s["into"]
+            if min(abs(ux), abs(uy)) > 1e-3 and lay_ang != 90:
+                if not _angled_access(s, i, polys, tree, res.get("columns", []), db):
+                    no_access += 1
+                    probs.append(f"구획 {i + 1} 앞에서 차로로 나갈 수 없음")
+                continue
             touch = s["poly"].exterior.intersection(db).length
             if touch < 0.5 * _need(r, s["kind"])[0]:
                 no_access += 1
