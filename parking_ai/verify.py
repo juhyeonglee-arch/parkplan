@@ -123,6 +123,13 @@ def check(res, floor=0):
             if touch < 0.5 * _need(r, s["kind"])[0]:
                 no_access += 1
                 probs.append(f"구획 {i + 1} 앞이 차로에 닿지 않음")
+            elif lay_ang != 90:                                        # 비스듬한 배치 속 직각 구획: 앞 차로 6m
+                cs = list(s["poly"].exterior.coords)[:4]
+                a, b = sorted(cs, key=lambda p: p[0] * ux + p[1] * uy)[:2]
+                k = r.aisle_90 - 0.05
+                lane = Polygon([a, b, (b[0] - ux * k, b[1] - uy * k), (a[0] - ux * k, a[1] - uy * k)])
+                if lane.difference(db).area > OVL:
+                    probs.append(f"구획 {i + 1}(직각) 앞 차로가 {r.aisle_90:.1f}m 보다 좁음")
 
     # 5. 차로 너비
     lay = res.get("layout")

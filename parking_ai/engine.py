@@ -468,6 +468,19 @@ class Layout:
             for gi in _good_intervals(reg_w, wb, 1, miny - 1, maxy + 1):
                 self.wall_est += sum(int(math.floor((b - a) / rules.stall_w + 1e-7)) for a, b in gi)
         self.nn = nn
+        # 일방통행(비스듬한 주차 + 일방 차로 너비): 연결 차로를 고를 때부터 흐름을 따짐
+        self.oneway = ang != 90 and rules.two_entrances and ramp is not None
+        self.node_dir = np.array([1.0 if ai % 2 == 0 else -1.0 for ai, _, _ in self.nodes] or [1.0])
+
+    def _flow_ok(self, S):
+        """칸마다 경사로에서 들어와 대고 다시 나갈 수 있는지(일방통행)."""
+        from . import oneway
+        lo, hi = oneway.limits(self, S)
+        nid = np.clip(self.s_node, 0, max(0, len(self.nodes) - 1))
+        d = self.node_dir[nid]
+        w = np.where(self.s_ext, self.rules.ext_w, self.rules.stall_w)
+        t = d * (self.s_x + self.s_e / 2)
+        return (t >= lo[nid] - w) & (t <= hi[nid] + w)
 
     # ---------------------------------------------------------- 연결 차로 고르기
     def score(self, S):
@@ -484,6 +497,8 @@ class Layout:
                     uf.union(cs[0], a)
                 removed[pc["rm"]] = True
         alive = self.s_fit & ~removed & (self.s_node >= 0)
+        if self.oneway and alive.any():
+            alive &= self._flow_ok(S)
         roots = np.array([uf.find(i) for i in range(self.nn)])
         comp = np.where(self.s_node >= 0, roots[np.clip(self.s_node, 0, None)], -1)
         if self.ramp is not None:
@@ -601,7 +616,17 @@ class Layout:
                 if v >= best:
                     S, best, improved = T, v, True
                     break
+        if self.oneway:
+            S = self._loops(S, best, cand)
         return self.apply(S)
+
+    def _loops(self, S, best, cand):
+        """일방통행: 돌아 나올 길이 생기도록 연결 차로를 하나씩 더함(나아질 때만)."""
+        while True:
+            v, T = max(((self.score(S + [k])[0], S + [k]) for k in cand if k not in S), key=lambda t: t[0], default=(best, S))
+            if v <= best:
+                return S
+            S, best = T, v
 
     def add_pair_connectors(self):
         """동선 다듬기용: 연결 차로를 이웃한 두 차로 사이만 잇는 짧은 토막으로도 후보에 넣는다."""
@@ -919,6 +944,18 @@ def _final_one(ctx, fr, fixed, ang, mask, y0, P, x0, ramp_top):
     lay.apply(S)
     # 2단계: 기둥 배열 → 실제 도형
     res = realize(lay, floors, full)
+    if lay.oneway:
+        # 흐름을 따지지 않고 고른 연결 차로에서 출발하면 더 나은 안이 나오는 대지가 있어 둘 다 해 봄
+        lay.oneway = False
+        lay.solve()
+        lay.apply(circ.optimize(lay, rules, floors, None, max_iter=14))
+        lay.oneway = True
+        lay.apply(circ.optimize(lay, rules, floors, None, max_iter=14))
+        r2 = realize(lay, floors, full)
+        if r2["rank"] > res["rank"]:
+            res = r2
+        else:
+            lay.apply(S)
     if ang == 90 and Y.rows and any(r["ext"] for r in Y.rows):
         # 확장형 줄에 일반형을 섞을 것을 내다본 기둥 배열도 해 보고 나은 쪽
         for mix in (0.5, 0.9):
@@ -936,8 +973,14 @@ def _job_est(ctx, item):
     Y = _ylayout(ctx, th, fr, fixed, rules, ang, mask, y0)
     lay = Layout(fr, rules, Y, P, x0, ramp=fixed)
     lay.solve()
-    if ang != 90 or lay.count < 0:
+    if lay.count < 0:
         return (key[0], lay.count), item
+    if ang != 90:
+        # 비스듬한 배치는 자투리·벽 줄 어림이 크게 빗나가므로 실제 도형으로 셈(이웃 차로만 잇는 짧은 연결 차로도 넣음)
+        lay.add_pair_connectors()
+        lay.solve()
+        r = realize(lay, max(1, rules.floors), full)
+        return (r["rank"][0], r["stats"]["per_floor_legal"]), item
     rows_U = columns.usable_rows(lay, lay.S, lay.roots, lay.main)
     conn_x = [(pc["xl"], pc["xr"]) for k in lay.S for pc in lay.conn[k]]
     lines, free, _ = columns.solve(lay, rows_U, full, conn_x)
@@ -1046,6 +1089,10 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
         eff["ystep"] = eff["ystep"] * big
         eff["xstep"] = eff["xstep"] * big
     eff["big"] = big
+    slant = False
+    if any(a != 90 for a in rules.park_angles) and rules.effort != "live":
+        slant = True
+        eff["top"] *= 2         # 비스듬한 배치는 1단계 어림이 거칠어 후보를 넓게 남기고 실제 도형으로 다시 줄 세움
     thetas = list(rules.grid_angles) or grid_angles(site, eff["n_ang"])
     pitches = bay_pitches(rules)
     log(f"격자 방향 {len(thetas)}개 · 주차 각도 {list(rules.park_angles)} · 1단계는 기둥 없이 주차·동선부터")
@@ -1109,7 +1156,7 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
                 continue
             seen.add(sig)
             qk = (item[7], int(round((item[1] % 180) / 15)) % 12)
-            if len(top) >= eff["top"] and (quota.get(qk, 0) >= 1 or item[0][1] < 0.9 * pool[0][0][1]):
+            if len(top) >= eff["top"] and (quota.get(qk, 0) >= 1 or item[0][1] < (0.5 if slant else 0.9) * pool[0][0][1]):
                 continue
             if quota.get(qk, 0) >= per_v and len(top) >= eff["top"] // 2:
                 continue
@@ -1172,6 +1219,8 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
             two = lambda rs, n: [(r, fl, n, m) for r in rs for m in (False, True)]
             # 큰 대지는 한 번 세는 시간이 길어 횟수를 줄임(1.5만㎡부터 면적에 반비례, 최소 1/4)
             cut = max(0.25, min(1.0, 15000.0 / site.area))
+            if finals[0]["stats"]["park_angle"] != 90:
+                cut *= 0.5              # 비스듬한 배치는 장애인 구획을 놓아 보는 계산이 길어 절반만
             n1, n2 = (max(20, int(n * cut)) for n in eff["pol_iter"])
             pol = _run(ex, _job_polish, two(uniq, n1), stop)
             if len(pol) == 2 * len(uniq):
@@ -1639,18 +1688,48 @@ def _accessible_angled(stalls, cols, lay, full, floors, rows, drive_u):
     pitch, e = W / sa, W * sa + L * ca
     minx, miny, maxx, maxy = fr.bounds
     rm = lay.roots[lay.main]
-    cand = []           # (도형들, 구획 만들 정보)
+    cand = []           # 구획 만들 정보: [(도형 또는 None, 줄, x, 방향, 각도, 기움, 들어가는 방향 또는 None)]
+    groups, inner = [], []      # 후보마다 차지하는 도형(앞에서 차로로 나가는 길 포함 — 서로 앞을 막지 않게)과 살짝 줄인 도형
+    shapes = {}
+
+    def shape(side, lean, k):
+        """x=0, 앞선 y=0 에 놓은 구획 k 개의 꼭짓점(줄마다 옮겨 씀)."""
+        if (side, lean, k) not in shapes:
+            one = [_with_exit(_stall_poly(n * pitch, 0.0, side, W, L, ang, lean), _into(side, ang, lean)) for n in range(k)]
+            g = unary_union([q.buffer(1e-6, join_style="mitre") for q in one])      # 맞닿은 변의 반올림 틈을 메워 한 도형으로
+            shapes[side, lean, k] = [np.array(q.exterior.coords) for q in (g, g.buffer(-2e-3, quad_segs=1))]
+        return shapes[side, lean, k]
+
+    from . import oneway
+    flow = oneway.limits(lay, lay.S) if lay.oneway else None
+    grid = np.arange(minx, maxx - e, 0.2)
     for ridx, r in enumerate(rows):
         ivs = [(a0, a1) for nid, (ai, a0, a1) in enumerate(lay.nodes) if ai == r["aisle"] and lay.roots[nid] == rm]
         if not ivs:
             continue
         lean = 1 if r["aisle"] % 2 == 0 else -1
         f0, f1 = _front_span(W, L, ang, lean)
-        for x in np.arange(minx, maxx - e, 0.2):
-            for k in (1, 2, 3):
-                xs = [float(x) + j * pitch for j in range(k)]
-                if any(a0 - TOL <= xs[0] + f0 and xs[-1] + f1 <= a1 + TOL for a0, a1 in ivs):
-                    cand.append([(_stall_poly(q, _front(r), r["front"], W, L, ang, lean), ridx, q, r["front"], ang, lean, None) for q in xs])
+        for k in (1, 2, 3):
+            fits = np.zeros(len(grid), bool)
+            for a0, a1 in ivs:
+                fits |= (grid + f0 >= a0 - TOL) & (grid + (k - 1) * pitch + f1 <= a1 + TOL)
+            if flow is not None:        # 일방통행: 들어왔다 나갈 수 있는 자리만
+                ok_ = np.zeros((k, len(grid)), bool)
+                for nid, (ai, a0, a1) in enumerate(lay.nodes):
+                    if ai == r["aisle"]:
+                        for n in range(k):
+                            c = grid + n * pitch + e / 2
+                            ok_[n] |= (c >= a0 - 0.5) & (c <= a1 + 0.5) & (lean * c >= flow[0][nid] - W) & (lean * c <= flow[1][nid] + W)
+                fits &= ok_.all(0)
+            xs = grid[fits]
+            if not len(xs):
+                continue
+            at = np.stack([xs, np.full(len(xs), _front(r))], 1)[:, None, :]
+            for out_, c in zip((groups, inner), shape(r["front"], lean, k)):
+                out_.extend(shapely.polygons(c[None] + at))
+            cand += [[(None, ridx, float(x) + n * pitch, r["front"], ang, lean, None) for n in range(k)] for x in xs]
+    open_ = drive_u.buffer(0.02, join_style="mitre")
+    shapely.prepare(open_)
     for s_ in stalls:                       # 연결 차로 옆에 수직으로 놓인 자투리 구획 자리
         if s_["row"] < 10 ** 6:
             continue
@@ -1662,15 +1741,16 @@ def _accessible_angled(stalls, cols, lay, full, floors, rows, drive_u):
             h = W / 2
             pg = Polygon([(mx - uy * h, my + ux * h), (mx + uy * h, my - ux * h),
                           (mx + uy * h + ux * L, my - ux * h + uy * L), (mx - uy * h + ux * L, my + ux * h + uy * L)])
-            front = shapely.LineString([(mx - uy * h, my + ux * h), (mx + uy * h, my - ux * h)])
-            if front.intersection(drive_u.buffer(0.02)).length >= W - 0.05:
+            lane = Polygon([(mx - uy * h, my + ux * h), (mx + uy * h, my - ux * h),
+                            (mx + uy * h - ux * full.aisle_90, my - ux * h - uy * full.aisle_90),
+                            (mx - uy * h - ux * full.aisle_90, my + ux * h - uy * full.aisle_90)])
+            if open_.covers(lane):      # 직각으로 대는 자리는 앞 차로가 6m 이상
                 cand.append([(pg, 10 ** 6, float(pg.centroid.x), 1, 90, 1, (ux, uy))])
+                groups.append(pg)
+                inner.append(pg.buffer(-2e-3, quad_segs=1))
     if not cand:
         return list(stalls)
-    # 겹침은 앞에서 차로로 나가는 길까지 넣어서 봄(서로 앞을 막지 않게)
-    foot = [[_with_exit(c[0], c[6] or _into(c[3], c[4], c[5])) for c in cs] for cs in cand]
-    groups = np.array([unary_union(g) if len(g) > 1 else g[0] for g in foot], dtype=object)
-    inner = shapely.buffer(groups, -2e-3, quad_segs=1)
+    groups, inner = np.array(groups, dtype=object), np.array(inner, dtype=object)
     blk = unary_union([drive_u] + list(cols) + list(fr.cores) + list(lay.aprons)
                       + ([lay.ramp["poly"]] if lay.ramp is not None else []))
     ok = shapely.contains(region, inner) & ~shapely.intersects(inner, blk)
@@ -1720,6 +1800,7 @@ def _accessible_angled(stalls, cols, lay, full, floors, rows, drive_u):
     out = [s_ for j, s_ in enumerate(stalls) if j not in removed]
     for i in chosen:
         for pg, ridx, x, side, a_, lean, into in cand[i]:
+            pg = pg if pg is not None else _stall_poly(x, _front(rows[ridx]), side, W, L, a_, lean)
             s_ = _mk("A", pg, ridx, -1, x, W, L, side, a_, lean)
             if into is not None:
                 s_["into"] = into
@@ -1780,7 +1861,8 @@ def realize(lay: Layout, floors, full: Rules = None, mix=0.0):
         if not full.compact_fill:
             sizes["C"] = (1e9, 1e9)
         for k, poly, into, W, L in fill.fill(lay.base_region, lanes, blk, sizes, len(stalls), cnt["E"], full.ext_ratio,
-                                             full.ext_threshold, step=0.1 if ang == 90 else 0.3):
+                                             full.ext_threshold, step=0.1 if ang == 90 else 0.3,
+                                             clear=None if ang == 90 else (drive_u, full.aisle_90)):
             c = poly.centroid
             stalls.append(dict(kind=k, poly=poly, row=10 ** 6, bay=-1, x=float(c.x), W=W, L=L, lean=1, into=into,
                                ev=False, piece=None))

@@ -3,9 +3,10 @@ import math
 import os
 
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box
 
 from conftest import record
+from flowcheck import unreachable
 from sites import CASES
 from parking_ai import critique, export, verify, zones
 from parking_ai.engine import search
@@ -53,16 +54,20 @@ def test_oneway_big(art):
             assert v["ok"], v["problems"][:5]
             if two:
                 assert len(b["arrows"]) > 0
+                assert not unreachable(b)
             export.plan_png(b, os.path.join(art, f"oneway_{ang}_{'일방' if two else '양방'}.png"), 0)
     record("oneway_big", **{f"{a}_{'일방' if t else '양방'}": v for (a, t), v in got.items()})
-    # 일방통행은 양방향보다 많을 수 없다(경사로로 되돌아 나올 수 없는 구획을 뺌)
-    assert got[(60, True)] <= got[(60, False)]
-    assert got[(45, True)] <= got[(45, False)]
+    # 전에는 '일방 ≤ 양방'을 확인했으나, 일방 차로가 더 좁아(4.5 < 5.5m) 흐름을 맞춰 배치하면 더 많을 수 있다.
+    # 대신 모든 구획을 들어갔다 나올 수 있는지 따로 짠 칸 단위 길찾기로 확인하고, v1.9.2 대수보다 줄지 않는지 본다.
+    assert got[(60, True)] >= 274
+    assert got[(45, True)] >= 229
 
 
-@pytest.mark.parametrize("ang,two,base", [(60, False, 175), (60, True, 154), (45, False, 164), (45, True, 144)])
+@pytest.mark.parametrize("ang,two,base", [(60, False, 173), (60, True, 163), (45, False, 160), (45, True, 146)])
 def test_angled_accessible(ang, two, base, art):
     """비스듬한 주차도 장애인 구획·확장형 비율을 지키고, 모든 구획이 앞으로 나갈 수 있는지."""
+    # v1.9.2 의 양방 기준 175·164 는 6m 가 안 되는 차로를 마주 본 직각 구획(법규 위반)을 센 값이었다 — 검증기로 확인.
+    # v1.9.3 에서 그 구획을 놓지 않게 고친 뒤 실제 대수는 173·160.
     site, cores, ramps, kw = CASES["sample"]
     r = Rules(effort="fast", floors=2, park_angles=(ang,), two_entrances=two, zone_search=False, **kw)
     b = search(site, cores, ramps=ramps, rules=r, log=lambda m: None)[0]
@@ -72,8 +77,23 @@ def test_angled_accessible(ang, two, base, art):
     export.plan_png(b, os.path.join(art, name + ".png"), 0)
     assert v["ok"], v["problems"][:5]
     assert not [c for c in b["stats"]["checks"] if not c["ok"]]
+    assert not two or not unreachable(b)
     assert sum(s["kind"] == "A" for s in b["stalls_b1"]) > 0
     assert b["stats"]["total_legal"] >= base
+
+
+def test_verify_angled_side_lane():
+    """검증기: 비스듬한 배치에서 직각 구획이 6m 가 안 되는 차로를 마주 보면 잡아내는지."""
+    site, cores, ramps, kw = CASES["sample"]
+    r = Rules(effort="live", floors=1, park_angles=(45,), zone_search=False, **kw)
+    b = search(site, cores, ramps=ramps, rules=r, log=lambda m: None)[0]
+    lay = b["layout"]
+    assert verify.check(b)["ok"]
+    ya, yb = lay.Y.aisles[len(lay.Y.aisles) // 2]
+    xm = next((a0 + a1) / 2 for ai, a0, a1 in lay.nodes if ai == len(lay.Y.aisles) // 2)
+    b["drive"] = box(xm - 10, ya, xm + 10, yb)
+    b["stalls_b1"] = [dict(kind="N", poly=box(xm, yb, xm + 2.5, yb + 5.0), into=(0.0, 1.0), row=10 ** 6)]
+    assert any("보다 좁음" in p for p in verify.check(b)["problems"])
 
 
 def test_curved_ramp_radius_check():

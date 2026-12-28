@@ -18,9 +18,9 @@ def lean_of(ai):
     return 1 if ai % 2 == 0 else -1
 
 
-def check_flow(lay, S, stalls, rows, tol=0.3):
-    """반환: (keep 마스크 list[bool], arrows [(x, y, dx, dy)], info dict)."""
-    Y = lay.Y
+def limits(lay, S, tol=0.3):
+    """차로 조각마다 일방통행으로 쓸 수 있는 범위. 반환: (lo, hi) — 진행 방향 좌표 d·x 가 lo 이상이면 경사로에서
+    들어올 수 있고, hi 이하이면 경사로로 나갈 수 있음(구획 너비만큼의 여유는 부르는 쪽에서 더함)."""
     S = list(S) + [k for k in getattr(lay, "forced", []) if k not in S]
     # 차로 조각마다 (위치, hub) 접점
     contacts = defaultdict(list)
@@ -73,6 +73,19 @@ def check_flow(lay, S, stalls, rows, tol=0.3):
     fwd = bfs(list(ramp_hubs), adj)       # 경사로에서 갈 수 있는 접점
     bwd = bfs(list(ramp_hubs), radj)      # 경사로로 돌아갈 수 있는 접점
 
+    lo = np.full(max(1, len(lay.nodes)), np.inf)
+    hi = np.full(max(1, len(lay.nodes)), -np.inf)
+    for nid, cs in contacts.items():
+        d = lean_of(lay.nodes[nid][0])
+        lo[nid] = min((d * x - hw - tol for x, h, hw in cs if h in fwd), default=np.inf)
+        hi[nid] = max((d * x + hw + tol for x, h, hw in cs if h in bwd), default=-np.inf)
+    return lo, hi
+
+
+def check_flow(lay, S, stalls, rows, tol=0.3):
+    """반환: (keep 마스크 list[bool], arrows [(x, y, dx, dy)], info dict)."""
+    Y = lay.Y
+    lo, hi = limits(lay, S, tol)
     keep = []
     bad_rows = set()
     for s in stalls:
@@ -86,15 +99,11 @@ def check_flow(lay, S, stalls, rows, tol=0.3):
             if a_i == ai and a0 - 0.5 <= xf <= a1 + 0.5:
                 nid = n_
                 break
-        if nid is None or nid not in contacts:
+        if nid is None:
             keep.append(False)
             continue
-        d = lean_of(ai)
-        cs = contacts[nid]
-        # 들어올 때: 위쪽(흐름 거꾸로 쪽) 접점 중 경사로에서 닿는 것
-        inn = any(h in fwd and d * (xf - x) >= -(hw + tol + s["W"]) for x, h, hw in cs)
-        out = any(h in bwd and d * (x - xf) >= -(hw + tol + s["W"]) for x, h, hw in cs)
-        ok = inn and out
+        t = lean_of(ai) * xf
+        ok = bool(lo[nid] - s["W"] <= t <= hi[nid] + s["W"])
         keep.append(ok)
         if not ok:
             bad_rows.add(nid)

@@ -91,7 +91,7 @@ def _row_variants(Y, rules):
 
     for dy in SHIFTS:
         yield _with_rows(Y, *moved(-1e9, 1e9, dy))
-    if rules.ext_ratio <= 0:
+    if rules.ext_ratio <= 0 or Y.ang != 90:      # 비스듬한 줄은 종류마다 깊이 계산이 달라 밀기만
         return
     for i, r in enumerate(Y.rows):
         d = (rules.stall_l - rules.ext_l) if r["ext"] else (rules.ext_l - rules.stall_l)
@@ -141,7 +141,7 @@ def polish(res, floors, budget, rows_first=False):
     rows_first: 줄 위치를 먼저, 그리고 연결 차로를 고칠 때마다 다시 봄(아니면 연결 차로가 더 안 나아질 때만).
     대지에 따라 어느 쪽이 나은지 달라 search 가 둘 다 해 본다."""
     lay, full = res["layout"], res["rules"]
-    if lay.Y.ang != 90 or lay.count < 0 or budget <= 0:
+    if lay.count < 0 or budget <= 0:
         return res
     key = lambda r: (r["rank"][0], r["stats"]["y_ok"]) + tuple(r["rank"][1:])     # Y 간격 기준은 깨지 않음
     S0 = S = list(lay.S)

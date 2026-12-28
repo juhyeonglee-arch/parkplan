@@ -39,9 +39,10 @@ def _rect(p, t, n, s, W, L):
     return Polygon([(x0, y0), (x1, y1), (x1 + n[0] * L, y1 + n[1] * L), (x0 + n[0] * L, y0 + n[1] * L)])
 
 
-def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_threshold, step=0.1):
+def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_threshold, step=0.1, clear=None):
     """lanes: 구획이 마주볼 차로 면. blockers: 겹치면 안 되는 것(구획·기둥·코어·경사로·앞마당·차로 포함).
     sizes: dict N/E/C → (W, L). 반환: [(kind, poly, into(ux,uy), W, L)]
+    clear: (차로 면, 깊이 m) — 주면 구획 앞이 그 깊이만큼 차로인 자리에만 놓음(직각 구획은 차로 6m 필요).
     겹침 검사는 공간 색인(STRtree)으로: 큰 대지에서 수천 개 도형을 합치지 않음."""
     step = max(step, 0.1)
     out = []
@@ -50,6 +51,9 @@ def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_thresh
     blk = [g for g in blockers if g is not None and not g.is_empty]
     tree = shapely.STRtree(blk) if blk else None
     shapely.prepare(region)
+    if clear is not None:
+        open_, depth = clear[0].buffer(0.02, join_style="mitre"), clear[1]
+        shapely.prepare(open_)
     placed, pb, grid = [], [], {}   # 이번에 놓은 구획·범위·5m 칸 색인
     total, n_ext = n_now, n_ext_now
     segs = _segments(lanes)
@@ -84,6 +88,9 @@ def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_thresh
                             np.stack([x1 + n[0] * L, y1 + n[1] * L], 1), np.stack([x0 + n[0] * L, y0 + n[1] * L], 1)], 1)
             rs = shapely.polygons(pts)
             good = shapely.contains(region, rs)
+            if clear is not None:
+                back = np.array(n) * -depth
+                good &= shapely.covers(open_, shapely.polygons(np.stack([pts[:, 0], pts[:, 1], pts[:, 1] + back, pts[:, 0] + back], 1)))
             if tree is not None and good.any():
                 gi = np.nonzero(good)[0]
                 q = tree.query(shapely.buffer(rs[gi], -1e-3, join_style="mitre"), predicate="intersects")[0]
@@ -146,6 +153,8 @@ def fill(region, lanes, blockers, sizes, n_now, n_ext_now, ext_ratio, ext_thresh
                 if s + W > Lseg + TOL:
                     continue
                 r = _rect(a, t, n, s, W, L)
+                if clear is not None and not open_.covers(_rect(a, t, (-n[0], -n[1]), s, W, depth)):
+                    continue
                 if region.contains(r) and (tree is None or not len(tree.query(r.buffer(-1e-3, join_style=2), predicate="intersects"))) and free(r):
                     ok = (k, r, W, L)
                     break
