@@ -799,7 +799,7 @@ EFFORT = {
 }
 
 
-POLISH_MAX_AREA = 40000.0      # ㎡. 더 크면 한 안을 세는 데 1초가 넘어 다듬기가 2분 걸려도 늘지 않았음(6.4만㎡)
+POLISH_MAX_AREA = 40000.0      # ㎡. 더 크면 한 안을 세는 데 1초가 넘어 다듬기에 2분을 더 써도 0.3% 안팎만 늘어남(6.4만㎡)
 
 
 def bay_pitches(rules):
@@ -860,15 +860,20 @@ def _frame_for(ctx, th):
 _DP_CACHE = {}
 
 
+# 줄 쌓기 DP 세 가지: (확장형 비율에 더하는 여유, λ 기울기). 한 가지만 쓰면 확장형 줄이 필요보다 훨씬 많아지는 대지가 있음
+DP_MASKS = {"dp": (0.03, 0.0), "dp1": (0.02, 0.0), "dp2": (0.03, 0.5)}
+
+
 def _ylayout(ctx, th, fr, fixed, rules, ang, mask, y0):
-    """mask 'dp' 면 동적계획법으로 쌓은 줄·차로, 아니면 같은 모듈 반복."""
-    if mask == "dp":
-        key = (ctx[6] if len(ctx) > 6 else id(ctx), th, ang)
+    """mask 가 DP_MASKS 면 동적계획법으로 쌓은 줄·차로, 아니면 같은 모듈 반복."""
+    if mask in DP_MASKS:
+        key = (ctx[6] if len(ctx) > 6 else id(ctx), th, ang, mask)
         if key not in _DP_CACHE:
             from . import bands
             if len(_DP_CACHE) > 16:
                 _DP_CACHE.clear()
-            _DP_CACHE[key] = bands.dp_layout(fr, rules, wall_region(fr, rules, fr.region), fixed)
+            _DP_CACHE[key] = bands.dp_layout(fr, rules, wall_region(fr, rules, fr.region), fixed,
+                                             margin=DP_MASKS[mask][0], tilt=DP_MASKS[mask][1], tag=mask)
         return _DP_CACHE[key]
     return YLayout(fr, rules, ang, mask, y0)
 
@@ -879,7 +884,7 @@ def _job_coarse(ctx, th, ang, mask, ystep, xstep, keep):
     fr, fixed = _frame_for(ctx, th)
     T = row_depth(rules, False, ang) * 2 + rules.aisle_for(ang)
     out = []
-    for y0 in (np.arange(0, T, ystep) if mask != "dp" else [0.0]):
+    for y0 in (np.arange(0, T, ystep) if mask not in DP_MASKS else [0.0]):
         Y = _ylayout(ctx, th, fr, fixed, rules, ang, mask, float(y0))
         if not Y.rows:
             continue
@@ -902,8 +907,8 @@ def _job_refine(ctx, item, ystep, xstep):
     masks = list(MASKS) if rules.ext_ratio > 0 else ["none"]
     ys = [y0 + d for d in np.arange(-ystep, ystep + 1e-9, ystep / 4)]
     xs = [x0 + d for d in np.arange(-xstep, xstep + 1e-9, xstep / 3)]
-    if mask == "dp":
-        masks, ys = ["dp"], [y0]
+    if mask in DP_MASKS:
+        masks, ys = [mask], [y0]
     elif fr.region.area > 20000 and len(masks) > 3:
         # 큰 대지: 확장형 줄 바꿔 보기는 지금 것 + 대표 2개만
         masks = list(dict.fromkeys([mask, "2a", "all"]))
@@ -1003,7 +1008,7 @@ def _job_final0(ctx, item, ramp_top):
     # 기둥 때문에 확장형 줄이 더 많이 줄어 비율(30%)이 모자라면 확장형 줄을 늘려 다시
     if not _ext_ok(res):
         for m in sorted(MASKS, key=lambda k: MASK_FRAC[k]):
-            if mask == "dp" or MASK_FRAC[m] <= MASK_FRAC[mask]:
+            if mask in DP_MASKS or MASK_FRAC[m] <= MASK_FRAC[mask]:
                 continue
             r2 = _final_one(ctx, fr, fixed, ang, m, y0, P, x0, ramp_top)
             if _ext_ok(r2):
@@ -1033,6 +1038,18 @@ def _distinct(results):
         (dup if sig in seen else uniq).append(r)
         seen.add(sig)
     return uniq, dup
+
+
+def _spread(results, n):
+    """다듬을 n 개: (격자 방향, 벽 줄 조합)마다 가장 좋은 안을 먼저, 남으면 순서대로. 반환: (고른 안, 나머지)
+    비슷한 안만 다듬으면, 처음엔 4~6위지만 다듬으면 가장 좋아지는 다른 종류의 안을 놓친다."""
+    seen, first, more = set(), [], []
+    for r in results:
+        fam = (r["stats"]["grid_angle"], tuple(r["stats"].get("walls") or ()))
+        (more if fam in seen else first).append(r)
+        seen.add(fam)
+    both = first + more
+    return both[:n], both[n:]
 
 
 def _ext_ok(res):
@@ -1126,7 +1143,7 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
             for ci in cis:
                 for th in ths:
                     for ang in rules.park_angles:
-                        for m in base_masks + (["dp"] if ang == 90 and rules.band_dp else []):
+                        for m in base_masks + (list(DP_MASKS) if ang == 90 and rules.band_dp else []):
                             jobs.append((ctxs[ci], th, ang, m, eff["ystep"], eff["xstep"], 40))
                             jci.append(ci)
             res = _run(ex, _job_coarse, jobs, stop, lambda i, n: prog(1, i, n))
@@ -1155,7 +1172,7 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
             if sig in seen:
                 continue
             seen.add(sig)
-            qk = (item[7], int(round((item[1] % 180) / 15)) % 12)
+            qk = (item[7], int(round((item[1] % 180) / 15)) % 12, item[3] in DP_MASKS)
             if len(top) >= eff["top"] and (quota.get(qk, 0) >= 1 or item[0][1] < (0.5 if slant else 0.9) * pool[0][0][1]):
                 continue
             if quota.get(qk, 0) >= per_v and len(top) >= eff["top"] // 2:
@@ -1196,8 +1213,9 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
                 picks.append(it)
             if len(picks) >= n_pick:
                 break
-        # 둘레 조합마다 가장 좋은 것 하나는 끝까지 계산(서로 비교·장점 섞기 확인용)
-        ocls = (lambda it: (it[7], int(round((it[1] % 180) / 15)) % 12)) if eff["big"] <= 1.5 else (lambda it: (it[7], it[1]))
+        # 둘레 조합 × 쌓는 방식(같은 모듈 반복·DP)마다 가장 좋은 것 하나는 끝까지 계산(서로 비교·장점 섞기 확인용)
+        ocls = (lambda it: (it[7], int(round((it[1] % 180) / 15)) % 12, it[3] in DP_MASKS)) if eff["big"] <= 1.5 \
+            else (lambda it: (it[7], it[1], it[3] in DP_MASKS))
         have = set(ocls(p) for p in picks)
         best_n = max((it[0][1] for it in refined), default=0)
         for it in refined:
@@ -1206,6 +1224,11 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
                 picks.append(it)
         finals = _run(ex, _job_final, [(ctxs[it[7]], it, eff["ramp_top"]) for it in picks], stop,
                       lambda i, n: prog(3, i, n))
+        if rules.effort != "live" and len(finals) == len(picks) and not (stop and stop()):
+            # 지금 1안은 연결 차로 후보 자리를 1/8 칸씩 옮긴 것도 끝까지 계산(기둥 없는 대수는 같아도 최종 대수가 1% 안팎 다름)
+            it = picks[max(range(len(picks)), key=lambda i: finals[i]["rank"])]
+            finals += _run(ex, _job_final, [(ctxs[it[7]], it[:6] + ((it[6] + it[5] * k / 8) % it[5],) + tuple(it[7:]), eff["ramp_top"])
+                                            for k in range(1, 8)], stop)
         # 마무리 다듬기: 상위 안의 연결 차로를 1m 간격으로 옮겨 보며 최종 점수로 다시 고름
         # 구역 나누기(gates)에는 쓰지 않음: 구역마다 따로 다듬으면 합쳤을 때 오히려 줄어드는 대지가 있음
         n_pol = eff.get("polish", 0) if full.polish and not gates and site.area <= POLISH_MAX_AREA else 0
@@ -1214,7 +1237,8 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
             b0 = finals[0]["stats"]["total_legal"]
             fl = max(1, full.floors)
             uniq, rest = _distinct(finals)
-            uniq, rest = uniq[:n_pol], uniq[n_pol:] + rest
+            uniq, late = _spread(uniq, n_pol)
+            rest = late + rest
             # 1차: 상위 안마다 두 방식으로 조금씩 → 2차: 가장 좋은 두 안만 더 깊게
             two = lambda rs, n: [(r, fl, n, m) for r in rs for m in (False, True)]
             # 큰 대지는 한 번 세는 시간이 길어 횟수를 줄임(1.5만㎡부터 면적에 반비례, 최소 1/4)
@@ -1246,6 +1270,13 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
                     and r["stats"]["total_legal"] >= 0.98 * top_["stats"]["total_legal"]:
                 finals.insert(0, finals.pop(next(i for i, q in enumerate(finals) if q is r)))
                 break
+    if finals:
+        # 점수가 거의 같으면(1대분 안) 대수가 많은 안을 1안으로
+        top_ = finals[0]
+        near = [i for i, r in enumerate(finals) if r["rank"][0] == top_["rank"][0] and r["stats"]["y_ok"] >= top_["stats"]["y_ok"]
+                and r["rank"][1] >= top_["rank"][1] - 1.0]
+        k = max(near, key=lambda i: (finals[i]["stats"]["total_legal"], -i))
+        finals.insert(0, finals.pop(k))
     for i, r in enumerate(finals):
         st = r["stats"]
         cs = st["circulation"]

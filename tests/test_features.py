@@ -7,7 +7,7 @@ from shapely.geometry import Polygon, box
 
 from conftest import record
 from flowcheck import unreachable
-from sites import CASES
+from sites import CASES, SHAPES
 from parking_ai import critique, export, verify, zones
 from parking_ai.engine import search
 from parking_ai.rules import Rules
@@ -79,6 +79,23 @@ def test_angled_accessible(ang, two, base, art):
     assert not [c for c in b["stats"]["checks"] if not c["ok"]]
     assert not two or not unreachable(b)
     assert sum(s["kind"] == "A" for s in b["stalls_b1"]) > 0
+    assert b["stats"]["total_legal"] >= base
+
+
+@pytest.mark.parametrize("name", list(SHAPES))
+def test_shapes(name, art):
+    """시험 대지와 다른 모양에서도 1안이 법규를 지키고 기둥 Y 간격이 9.7m 이하인지."""
+    site, cores, ramps, obst, base = SHAPES[name]
+    r = Rules(effort="fast", floors=2, **({} if ramps else dict(ramp_mode="auto")))
+    b = search(site, cores, ramps=ramps, obstacles=obst, rules=r, log=lambda m: None)[0]
+    v = verify.check_all(b)
+    ys = sorted(b["grid"]["ys"])
+    record("shape_" + name, total=b["stats"]["total_legal"], baseline=base, problems=len(v["problems"]),
+           yspan=f"최대 {max(q - p for p, q in zip(ys, ys[1:])):.1f}m")
+    export.plan_png(b, os.path.join(art, f"shape_{name}.png"), 0)
+    assert v["ok"], v["problems"][:5]
+    assert b["rank"][0] == 1
+    assert max(q - p for p, q in zip(ys, ys[1:])) <= 9.71
     assert b["stats"]["total_legal"] >= base
 
 
