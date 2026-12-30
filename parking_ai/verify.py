@@ -6,6 +6,7 @@
 - 겹침: 구획끼리, 구획과 기둥·차로가 겹치지 않는지
 - 진입: 구획 앞(짧은 변 하나)이 차로에 닿는지. 비스듬한 구획은 앞에서 차로까지 곧게 나갈 길이 비어 있는지
 - 차로 너비: 차로 띠 너비가 주차 각도별 기준 이상인지
+- 통행: 경사로 입구에서 폭 3.3m 로 달려 모든 구획 앞까지 갈 수 있는지(길목이 좁거나 끊긴 차로 찾기)
 - 비율: 확장형 30%, 장애인 비율, 경형 인정 한도로 법정 대수를 다시 셈
 - 이론 상한: 기둥 없는 이상적 직각 모듈(구획 2줄 + 차로 1줄)로 주차 면적을 꽉 채웠을 때 대수
 """
@@ -13,7 +14,7 @@ import math
 
 import numpy as np
 import shapely
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 TOL = 0.02          # 길이 허용 오차 m (도형 반올림)
@@ -60,6 +61,42 @@ def _angled_access(s, i, polys, tree, cols, drive):
     if any(j != i and polys[j].intersection(path).area > OVL for j in tree.query(path, predicate="intersects")):
         return False
     return all(c.intersection(path).area <= OVL for c in cols)
+
+
+def _mouths(res):
+    """경사로 입구 변 가운데 점들(프레임 좌표)."""
+    lay = res.get("layout")
+    if res.get("zone_gate") is not None:                               # 구역 나누기: 합친 안에 적힌 입구
+        m = (res.get("ramp") or {}).get("mouth_mid")
+        return [m] if m else []
+    ramp = getattr(lay, "ramp", None) or {}
+    n = len(getattr(lay, "aprons", None) or []) - int(ramp.get("gates") or 0)
+    mids = list(ramp.get("mids") or [])
+    if not mids and ramp.get("mouth_mid") is not None:
+        mids = [ramp["mouth_mid"]]
+    return mids[:max(0, n)]
+
+
+def reach(rules, mouths, sts, drive, width):
+    """지름 width 인 원이 경사로 입구 앞에서 차로 안을 굴러 갈 수 없는 구획 번호들과, 막힌 입구 수."""
+    if not mouths or not sts:
+        return [], 0
+    h = width / 2
+    # 도형 사이 0.2m 이하 틈은 이어진 바닥으로 봄(작도 틈)
+    free = drive.buffer(0.1, join_style=2).buffer(-0.1 - h + 0.05, join_style=2)
+    parts = [g for g in getattr(free, "geoms", [free]) if not g.is_empty]
+    if not parts:
+        return list(range(1, len(sts) + 1)), len(mouths)
+    near = [set(i for i, g in enumerate(parts) if g.distance(Point(m)) <= h + 0.35) for m in mouths]
+    pts = []
+    for s in sts:
+        ux, uy = s["into"]
+        a, b = sorted(list(s["poly"].exterior.coords)[:4], key=lambda p: p[0] * ux + p[1] * uy)[:2]
+        pts.append(Point((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+    dist = np.array([shapely.distance(g, pts) for g in parts])             # 조각 × 구획
+    ok = dist <= h + _need(rules, "A")[0] / 2 + 0.3                 # 구획 앞 폭 절반까지 여유
+    main = max(range(len(parts)), key=lambda i: int(ok[i].sum()))
+    return [int(i) + 1 for i in np.nonzero(~ok[main])[0]], sum(main not in q for q in near)
 
 
 def check(res, floor=0):
@@ -130,6 +167,13 @@ def check(res, floor=0):
                 lane = Polygon([a, b, (b[0] - ux * k, b[1] - uy * k), (a[0] - ux * k, a[1] - uy * k)])
                 if lane.difference(db).area > OVL:
                     probs.append(f"구획 {i + 1}(직각) 앞 차로가 {r.aisle_90:.1f}m 보다 좁음")
+
+    # 4-2. 통행: 경사로 입구 → 구획 앞
+    if n and drive is not None and not drive.is_empty:
+        far, shut = reach(r, _mouths(res), sts, drive, r.ramp_neck)
+        if shut:
+            probs.append(f"경사로 입구 {shut}곳에서 차로로 나가는 길목이 {r.ramp_neck:.1f}m 보다 좁음")
+        probs += [f"구획 {i} 앞까지 폭 {r.ramp_neck:.1f}m 로 갈 수 없음" for i in far]
 
     # 5. 차로 너비
     lay = res.get("layout")

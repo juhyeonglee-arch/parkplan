@@ -12,6 +12,7 @@
 마지막 몇 안만 실제 도형으로 다시 확인하면서 경형 채우기·장애인 구획·경사로·기둥을 넣는다.
 """
 import math
+from functools import lru_cache
 import time
 
 import numpy as np
@@ -397,7 +398,7 @@ class Layout:
                 ya, yb = Y.aisles[ai]
                 if a1 < b[0] or a0 > b[2] or yb < b[1] or ya > b[3]:
                     continue
-                if apb.intersection(box(a0, ya, a1, yb)).area >= 0.3:
+                if self.reaches(j, box(a0, ya, a1, yb)):
                     self.base_links.append((self.ramp_node + j, nid))
 
         # 연결 차로 후보: 칸 kc 개를 비움
@@ -441,7 +442,9 @@ class Layout:
                     b = apb.bounds
                     if b[2] < xl or b[0] > xr or b[3] < g0 or b[1] > g1:
                         continue
-                    if apb.intersection(box(xl, g0, xr, g1)).area >= 0.3:
+                    ly = min([b[1]] + ([lo_y] if lo_y is not None else []))
+                    hy = max([b[3]] + ([hi_y] if hi_y is not None else []))
+                    if self.reaches(j, box(xl, max(g0, ly), xr, min(g1, hy))):
                         has_ramp.append(self.ramp_node + j)
                         lo_y = b[1] if lo_y is None else min(lo_y, b[1])
                         hi_y = b[3] if hi_y is None else max(hi_y, b[3])
@@ -471,6 +474,19 @@ class Layout:
         # 일방통행(비스듬한 주차 + 일방 차로 너비): 연결 차로를 고를 때부터 흐름을 따짐
         self.oneway = ang != 90 and rules.two_entrances and ramp is not None
         self.node_dir = np.array([1.0 if ai % 2 == 0 else -1.0 for ai, _, _ in self.nodes] or [1.0])
+
+    def reaches(self, j, lane):
+        """경사로 앞마당 j 에서 차로 조각 lane 으로 차가 지나갈 폭이 나는지.
+        둘을 합친 바닥에서 지름 w 원이 경사로 입구 앞에서 lane 까지 굴러갈 수 있으면 이어진 것으로 봄."""
+        ap = self.apron_bufs[j]
+        if ap.intersection(lane).area < 0.3:
+            return False
+        if j >= len(self.aprons) - int((self.ramp or {}).get("gates") or 0):
+            return True                 # 구역 나누기에서 같이 쓰는 차로: 합친 뒤 도형으로 확인(verify)
+        x0, y0, x1, y1 = lane.bounds
+        mids = (self.ramp or {}).get("mids") or []
+        mid = mids[j] if j < len(mids) else ((self.ramp or {}).get("mouth_mid") if j == 0 else None)
+        return _apron_reaches(self.aprons[j].wkb, None if mid is None else tuple(mid), x0, y0, x1, y1, self.rules.ramp_neck)
 
     def _flow_ok(self, S):
         """칸마다 경사로에서 들어와 대고 다시 나갈 수 있는지(일방통행)."""
@@ -662,6 +678,31 @@ class Layout:
         self.count, self.alive, self.main, self.roots = self.score(self.S)
         self.n_ext = int((self.alive & self.s_ext).sum())
         return self.count
+
+
+@lru_cache(maxsize=4096)
+def _apron_width(ap, mid, need):
+    """앞마당이 대지 모양에 잘렸으면 입구 앞에서 실제로 낼 수 있는 폭까지만 요구."""
+    g, w = shapely.from_wkb(ap), need
+    while w > 2.5:
+        e = g.buffer(-w / 2, join_style=2)
+        if not e.is_empty and (mid is None or e.distance(Point(mid)) <= w / 2 + 0.3):
+            break
+        w -= 0.25
+    return w
+
+
+@lru_cache(maxsize=65536)
+def _apron_reaches(ap, mid, x0, y0, x1, y1, need):
+    lane = box(x0, y0, x1, y1)
+    w = min(_apron_width(ap, mid, need), x1 - x0, y1 - y0)
+    g = shapely.from_wkb(ap)
+    # 0.2m 이하 틈은 이어진 바닥으로 봄(작도 틈)
+    e = unary_union([g, lane]).buffer(0.1, join_style=2).buffer(-0.1 - w / 2 + 0.02, join_style=2)
+    a = g if mid is None else Point(mid).buffer(w / 2 + 0.35)
+    k = w / 2 - 0.05                                               # 원이 차로 안에 온전히 들어설 수 있는 자리
+    core = box(x0 + k, y0 + k, x1 - k, y1 - k)
+    return any(p.intersects(core) and p.intersects(a) for p in getattr(e, "geoms", [e]) if not p.is_empty)
 
 
 # ------------------------------------------------------------------ 경사로 후보
@@ -1992,7 +2033,7 @@ def realize(lay: Layout, floors, full: Rules = None, mix=0.0):
     if lay.ramp is not None:
         if lay.ramp.get("drawn"):
             con = lay.count >= 0 and (lay.base_links or any(pc["ramp"] for k in lay.S for pc in lay.conn[k]))
-            checks.append(dict(item="경사로", need=f"그린 경사로 · 입구 {lay.n_ap}곳이 차로에 이어짐",
+            checks.append(dict(item="경사로", need=f"그린 경사로 · 입구 {lay.n_ap}곳이 폭 {full.ramp_neck:.1f}m 이상으로 차로에 이어짐",
                                have="이어짐" if con else "이어지지 않음 — 경사로 위치·입구를 확인하세요", ok=bool(con)))
         else:
             w_need = full.ramp_two_lane if lay.ramp_two else full.ramp_lane

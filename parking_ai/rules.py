@@ -33,6 +33,7 @@ class Rules:
     aisle_45_one: float = 3.5
     aisle_45_two: float = 5.0
     two_entrances: bool = False   # 출입구(경사로)가 2개 이상이면 True
+    ramp_neck: float = 3.3        # 경사로 앞에서 차로로 들어서는 길목의 최소 폭
     link_aisle: float = 6.0       # 주차면 없는 연결 차로(회차로) 너비
 
     # 비율

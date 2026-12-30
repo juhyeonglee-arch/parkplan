@@ -99,6 +99,19 @@ def test_shapes(name, art):
     assert b["stats"]["total_legal"] >= base
 
 
+def test_verify_neck():
+    """검증기: 경사로 앞 길목이 좁거나 끊기면 잡아내는지."""
+    site, cores, ramps, kw = CASES["sample"]
+    b = search(site, cores, ramps=ramps, rules=Rules(effort="fast", floors=1, **kw), log=lambda m: None)[0]
+    assert verify.check(b)["ok"]
+    ap = b["layout"].aprons[0]
+    x0, y0, x1, y1 = ap.bounds
+    wall = ap.buffer(0.3, join_style=2).difference(ap.buffer(-0.3, join_style=2))
+    gap = box((x0 + x1) / 2 - 1, y0 - 1, (x0 + x1) / 2 + 1, y1 + 1)      # 입구 앞을 둘러막고 2m 틈만 남김
+    cut = dict(b, drive=b["drive"].difference(wall.difference(gap)))
+    assert any("길목" in p or "갈 수 없음" in p for p in verify.check(cut)["problems"])
+
+
 def test_verify_angled_side_lane():
     """검증기: 비스듬한 배치에서 직각 구획이 6m 가 안 되는 차로를 마주 보면 잡아내는지."""
     site, cores, ramps, kw = CASES["sample"]

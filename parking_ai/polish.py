@@ -41,7 +41,8 @@ def _add_fine(lay):
                 b = ap.bounds
                 if b[2] < xl or b[0] > xr or b[3] < g0 or b[1] > g1:
                     continue
-                if ap.intersection(box(xl, g0, xr, g1)).area >= 0.3:
+                ys = [b[1], b[3]] + [y for t in items for y in t[:2]]
+                if lay.reaches(j, box(xl, max(g0, min(ys)), xr, min(g1, max(ys)))):
                     items.append((max(b[1], g0), min(b[3], g1), lay.ramp_node + j, True))
             items.sort()
             for p, q in zip(items, items[1:]):

@@ -12,11 +12,12 @@ import math
 import os
 import time
 
+import shapely
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
-from . import engine, fill
+from . import engine, fill, verify
 from .engine import Frame, legal_count, _counts
 
 
@@ -231,10 +232,10 @@ def merge(site, cores, ramps, obstacles, full, parts, gate, log=print):
         grid_world.append(grp)
     gate_f = affinity.rotate(gate, -frA.theta, origin=frA.origin)
     flows = _route_gate_flows(flows, gate_f)
-    drive_u = unary_union(drive + [gate_f]).intersection(frA.usable)
+    # 돌려 놓은 도형끼리 거의 겹치는 변이 있으면 합치기가 실패하는 대지가 있어 0.01mm 격자에 맞춰 합침
+    drive_u = shapely.union_all([g.buffer(0) for g in drive + [gate_f]], grid_size=1e-5).intersection(frA.usable)
 
     # 같이 쓰는 차로 옆 자투리 채우기(구역 경계에 생긴 빈자리)
-    n_before = len(bb)
     if full.edge_fill:
         blk = [s["poly"] for s in bb] + cols + list(frA.cores) + aprons + ramp_polys + [drive_u]
         cnt = _counts(bb)
@@ -251,7 +252,11 @@ def merge(site, cores, ramps, obstacles, full, parts, gate, log=print):
                      ev=False, piece=None)
             bb.append(s)
             b1.append(dict(s))
-    n_fill = len(bb) - n_before
+    # 두 구역을 잇는 차로가 코어 옆에서 좁아지면 그 너머 구획은 못 감: 뺌
+    if mouth is not None:
+        far = [set(verify.reach(full, [mouth], sts, drive_u, full.ramp_neck)[0]) for sts in (b1, bb)]
+        b1, bb = [[s for i, s in enumerate(sts, 1) if i not in f] for sts, f in zip((b1, bb), far)]
+    n_fill = sum(s["row"] == 10 ** 6 for s in bb)
 
     n1, nb = _counts(b1), _counts(bb)
     per_floor = [n1] + [nb] * (floors - 1)
@@ -355,6 +360,7 @@ def merge(site, cores, ramps, obstacles, full, parts, gate, log=print):
 
 # ------------------------------------------------------------------ 찾기
 POLISH_ITER = 200       # 구역마다 다듬을 때 실제 도형으로 세어 볼 횟수(방식마다)
+POLISH_PAIRS = 3        # 다듬어 볼 짝 수(합친 결과가 좋은 순서)
 
 
 def _polish_pair(site, cores, ramps, obstacles, rules, best, gate, stop, executor, log):
@@ -362,21 +368,24 @@ def _polish_pair(site, cores, ramps, obstacles, rules, best, gate, stop, executo
     (구역을 고르기 전에 다듬으면 고르는 짝이 바뀌어 합친 대수가 줄 수 있어, 고른 뒤에만 다듬음)"""
     ex = executor if executor is not None else engine._executor(max(1, min(4, os.cpu_count() or 2)))
     try:
-        jobs = [(R, max(1, rules.floors), POLISH_ITER, mode) for R in best["pair"] for mode in (False, True)]
+        pairs = [best["pair"]] + [p for p in best.get("more", []) if not (p[0] is best["pair"][0] and p[1] is best["pair"][1])]
+        todo = {id(R): R for p in pairs for R in p}                   # 여러 짝에 같이 나오는 구역 안은 한 번만
+        jobs = [(R, max(1, rules.floors), POLISH_ITER, mode) for R in todo.values() for mode in (False, True)]
         out = engine._run(ex, engine._job_polish, jobs, stop)
     finally:
         if executor is None and ex is not None:
             ex.shutdown(wait=False, cancel_futures=True)
     if len(out) != len(jobs):
         return best
-    A, B = best["pair"]
-    for a in [A] + out[:2]:
-        for b in [B] + out[2:]:
-            if a is A and b is B:
-                continue
-            m = merge(site, cores, ramps, obstacles, rules, [a, b], gate, log=log)
-            if m["rank"] > best["rank"]:
-                best = m
+    done = {k: out[2 * i:2 * i + 2] for i, k in enumerate(todo)}
+    for A, B in pairs:
+        for a in [A] + done[id(A)]:
+            for b in [B] + done[id(B)]:
+                if a is A and b is B:
+                    continue
+                m = merge(site, cores, ramps, obstacles, rules, [a, b], gate, log=log)
+                if m["rank"] > best["rank"]:
+                    best = m
     return best
 
 
@@ -419,7 +428,7 @@ def search_zones(site, cores, ramps, obstacles, rules, base_total=None, log=prin
             parts.append(res)
         # 두 구역 방향이 다른 조합을 모두 합쳐 보고, 합친 결과의 법규·점수가 가장 좋은 것
         # (같은 방향이면 기존 안과 다를 게 없음)
-        m = None
+        m, got = None, []
         for a_ in parts[0][:4]:
             for b_ in parts[1][:4]:
                 if abs(a_["stats"]["grid_angle"] - b_["stats"]["grid_angle"]) % 180 <= 1:
@@ -431,11 +440,14 @@ def search_zones(site, cores, ramps, obstacles, rules, base_total=None, log=prin
                     traceback.print_exc()
                     log(f"  합치기 실패: {e}")
                     continue
+                got.append((c["rank"], len(got), (a_, b_)))
                 if m is None or c["rank"] > m["rank"]:
                     m, ra, rb = c, a_, b_
         if m is None:
             return None
         m["pair"] = (ra, rb)
+        got.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+        m["more"] = [t[2] for t in got[1:POLISH_PAIRS]]                # 다듬으면 순서가 바뀔 수 있어 다음 짝도 다듬어 봄
         log(f"  나눈 자리 {t:.0f}: A {ra['stats']['total_legal']} + B {rb['stats']['total_legal']} → "
             f"{m['stats']['total_legal']}대 ({m['stats']['zone_text']})")
         return m
@@ -452,14 +464,20 @@ def search_zones(site, cores, ramps, obstacles, rules, base_total=None, log=prin
         r_full = dataclasses.replace(rules_z, effort="normal" if rules.effort != "thorough" else "normal",
                                      grid_angles=gas, wall_rows=(), wall_search=True)
         m = run_cut(best_cut, r_full)
-        if m is not None and m["rank"] > best["rank"]:
-            best = m
+        if m is not None:
+            more = [m["pair"]] + m["more"][:1] + [best["pair"]]        # 꼼꼼히 찾은 안은 점수가 조금 낮아도 다듬어 봄
+            if m["rank"] > best["rank"]:
+                best = m
+            else:
+                more += best["more"][:1]
+            best["more"] = more
     if best is not None and rules.polish and rules.effort not in ("fast", "live") and small and not (stop and stop()):
         n0 = best["stats"]["total_legal"]
         best = _polish_pair(site, cores, ramps, obstacles, rules, best, best_cut[2], stop, executor, log)
         log(f"  구역 다듬기: {n0} → {best['stats']['total_legal']}대")
     if best is not None:
         best.pop("pair", None)
+        best.pop("more", None)
     if best is not None and not best["rank"][0]:
         log("구역별 방향: 합친 결과가 법규를 못 지켜 대안으로 넣지 않음")
         best = None
