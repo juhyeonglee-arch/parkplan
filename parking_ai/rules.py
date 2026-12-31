@@ -60,6 +60,7 @@ class Rules:
     span_min: float = 5.0         # 기둥 간격(중심 아님, 기둥 왼쪽 면 사이) 최소
     span_max: float = 9.0         # 기둥 간격 최대(구조 검토 값으로 바꾸기)
     span_y_max: float = 9.7       # 차로를 건너는 방향 기둥 간격(중심 간)이 이보다 넓은 1안은 비슷한 대수(2% 안)의 좁은 안으로 바꿈
+    wall_columns: bool = False    # 벽 옆 한 줄 구획 앞에도 기둥(3대마다). 끄면 마지막 기둥 줄~외벽이 11~13m 비게 됨(확인 목록에 표시)
     span_step: float = 0.1        # 기둥 위치를 찾는 간격
     stalls_per_bay: tuple = (3,)  # 정형 기둥 간격(대수 × 확장형 너비 + 기둥) — 같은 대수면 이 간격에 가깝게
     bay_pitches: tuple = ()       # (예전 방식 호환용, 쓰지 않음)

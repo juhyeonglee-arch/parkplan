@@ -83,7 +83,8 @@ def reach(rules, mouths, sts, drive, width):
         return [], 0
     h = width / 2
     # 도형 사이 0.2m 이하 틈은 이어진 바닥으로 봄(작도 틈)
-    free = drive.buffer(0.1, join_style=2).buffer(-0.1 - h + 0.05, join_style=2)
+    # 줄일 때는 둥근 모서리(원이 구르는 자리 그대로). 각진 모서리로 줄이면 몇 cm 턱에서도 길이 끊긴 것으로 나옴
+    free = drive.buffer(0.1, join_style=2).buffer(-0.1 - h + 0.05)
     parts = [g for g in getattr(free, "geoms", [free]) if not g.is_empty]
     if not parts:
         return list(range(1, len(sts) + 1)), len(mouths)

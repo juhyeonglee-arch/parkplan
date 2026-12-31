@@ -16,6 +16,7 @@ def main():
     ap.add_argument("--ramp", choices=["drawn", "auto", "none"])
     ap.add_argument("--angles", help="주차 각도 예: 90,60")
     ap.add_argument("--circ", type=float, help="동선 가중치 0(대수만)~2(동선 중시), 기본 1")
+    ap.add_argument("--wall-columns", action="store_true", help="벽 옆 줄 앞에도 기둥 세우기")
     ap.add_argument("--out")
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--no-browser", action="store_true")
@@ -36,6 +37,7 @@ def main():
     if a.effort: r.effort = a.effort
     if a.ramp: r.ramp_mode = a.ramp
     if a.circ is not None: r.circ_weight = a.circ
+    if a.wall_columns: r.wall_columns = True
     if a.angles: r.park_angles = tuple(int(x) for x in a.angles.split(","))
     if r.ramp_mode == "drawn" and not ramps:
         r.ramp_mode = "none"

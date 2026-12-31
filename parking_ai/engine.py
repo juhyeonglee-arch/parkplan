@@ -18,7 +18,7 @@ import time
 import numpy as np
 import shapely
 from shapely import affinity
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 from . import circ, columns, fill
@@ -685,7 +685,7 @@ def _apron_width(ap, mid, need):
     """앞마당이 대지 모양에 잘렸으면 입구 앞에서 실제로 낼 수 있는 폭까지만 요구."""
     g, w = shapely.from_wkb(ap), need
     while w > 2.5:
-        e = g.buffer(-w / 2, join_style=2)
+        e = g.buffer(-w / 2)
         if not e.is_empty and (mid is None or e.distance(Point(mid)) <= w / 2 + 0.3):
             break
         w -= 0.25
@@ -698,7 +698,7 @@ def _apron_reaches(ap, mid, x0, y0, x1, y1, need):
     w = min(_apron_width(ap, mid, need), x1 - x0, y1 - y0)
     g = shapely.from_wkb(ap)
     # 0.2m 이하 틈은 이어진 바닥으로 봄(작도 틈)
-    e = unary_union([g, lane]).buffer(0.1, join_style=2).buffer(-0.1 - w / 2 + 0.02, join_style=2)
+    e = unary_union([g, lane]).buffer(0.1, join_style=2).buffer(-0.1 - w / 2 + 0.02)
     a = g if mid is None else Point(mid).buffer(w / 2 + 0.35)
     k = w / 2 - 0.05                                               # 원이 차로 안에 온전히 들어설 수 있는 자리
     core = box(x0 + k, y0 + k, x1 - k, y1 - k)
@@ -1478,9 +1478,60 @@ def _place_90(lay, full, drive_u, mix=0.0):
             ok &= ~shapely.intersects(arr, sp)
         cols = [g for g, o in zip(cand, ok) if o]
         col_ys = sorted(set(y for y, o in zip(ys, ok) if o))
+    if c > 0 and full.wall_columns:
+        cols += _wall_columns(lay, full, drive_u)
     spans = [round(b - a, 2) for a, b in zip(lines, lines[1:])]
     grid = dict(xs=[p + c / 2 for p in lines], ys=list(col_ys), spans=spans)
     return stalls, cols, grid, dict(free=free, after=after_cols)
+
+
+def _wall_gap(lay, cols):
+    """벽 옆 한 줄이 있는 쪽에서 마지막 기둥 줄(중심)부터 외벽 안쪽 면까지의 거리 최댓값(기둥이 선 주차줄마다)."""
+    fr = lay.frame
+    rows = {}
+    for g in cols:
+        c = g.centroid
+        rows.setdefault(round(c.y, 2), []).append(c.x)
+    solid = unary_union(list(fr.cores) + ([lay.ramp["poly"]] if lay.ramp is not None else []))
+    minx, _, maxx, _ = fr.bounds
+    out = 0.0
+    for (xl, xr), cut in zip(lay.wall_x, lay.wall_cuts):
+        right = cut.bounds[0] > xl
+        for y, xs in rows.items():
+            x = max(xs) if right else min(xs)
+            ln = LineString([(x, y), (maxx + 1 if right else minx - 1, y)])
+            if len(xs) < 2 or ln.intersects(solid):       # 벽 옆 기둥만 선 줄, 코어·경사로가 받치는 줄은 뺌
+                continue
+            seg = ln.intersection(fr.usable)
+            seg = min(getattr(seg, "geoms", [seg]), key=lambda s: s.distance(Point(x, y)))
+            out = max(out, seg.length)
+    return out
+
+
+def _wall_columns(lay, full, drive_u):
+    """벽 옆 한 줄(차로 끝 벽을 따라 놓는 구획) 앞에 세우는 기둥: 3대마다 하나, 차로 쪽 끝.
+    없으면 마지막 기둥 줄에서 외벽까지 차로 + 구획(11~13m)이 기둥 없이 비게 됨."""
+    c, d = full.column_w, full.column_d
+    D = max(full.stall_l, full.ext_l)
+    reg = lay.base_region
+    blk = list(lay.aprons) + ([lay.ramp["poly"]] if lay.ramp is not None else [])
+    if blk:
+        reg = reg.difference(unary_union(blk))
+    _, miny, _, maxy = lay.frame.bounds
+    n = max(1, int(math.floor((full.span_max - c) / full.stall_w + 1e-9)))
+    out = []
+    for (xl, xr), cut in zip(lay.wall_x, lay.wall_cuts):
+        right = cut.bounds[0] > xl
+        x0 = xr if right else xl - full.stall_l
+        gi = _good_intervals(reg, [box(x0 + EPS, miny - 1, x0 + full.stall_l - EPS, maxy + 1)], 1, miny - 1, maxy + 1)[0]
+        for a, b in gi:
+            y = a + n * full.stall_w
+            while y + c < b - TOL and b - a > full.span_max:
+                g = box(xr, y, xr + d, y + c) if right else box(xl - d, y, xl, y + c)
+                if g.buffer(0.05).intersects(drive_u):
+                    out.append(g)
+                y += n * full.stall_w + c
+    return out
 
 
 class _CompactRules:
@@ -2030,6 +2081,11 @@ def realize(lay: Layout, floors, full: Rules = None, mix=0.0):
         checks.append(dict(item="기둥 간격(Y)", need="차로를 건너는 방향 · 구조 검토 값과 비교",
                            have=f"최대 {ygap:.1f}m (기둥 중심 간)",
                            ok=True))
+    if ang == 90 and cols and lay.wall_x and not full.wall_columns:
+        wg = _wall_gap(lay, cols)
+        if wg > full.span_y_max + 0.05:
+            checks.append(dict(item="벽 옆 줄 앞 거리", need=f"마지막 기둥~외벽 안쪽 면 · 기둥 간격({full.span_y_max:.1f}m)과 비교 · 구조 검토 필요",
+                               have=f"최대 {wg:.1f}m 가 기둥 없이 빔 — '벽 옆 줄 앞에도 기둥'을 켜면 기둥을 세움", ok=True))
     if lay.ramp is not None:
         if lay.ramp.get("drawn"):
             con = lay.count >= 0 and (lay.base_links or any(pc["ramp"] for k in lay.S for pc in lay.conn[k]))

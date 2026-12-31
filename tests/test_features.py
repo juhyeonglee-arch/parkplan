@@ -99,6 +99,23 @@ def test_shapes(name, art):
     assert b["stats"]["total_legal"] >= base
 
 
+def test_wall_columns(art):
+    """벽 옆 줄 앞 거리를 확인 목록에 알리고, 켜면 그 줄 앞에 기둥이 서는지."""
+    site, cores, ramps, _, _ = SHAPES["기운 대지"]
+    got = {}
+    for on in (False, True):
+        r = Rules(effort="fast", floors=2, wall_columns=on, zone_search=False)
+        b = next(x for x in search(site, cores, ramps=ramps, rules=r, log=lambda m: None) if x["stats"]["walls"])
+        v = verify.check_all(b)
+        assert v["ok"], v["problems"][:5]
+        fronts = [xr if cut.bounds[0] > xl else xl for (xl, xr), cut in zip(b["layout"].wall_x, b["layout"].wall_cuts)]
+        near = [c for c in b["columns"] if any(min(abs(c.bounds[0] - f), abs(c.bounds[2] - f)) < 0.01 for f in fronts)]
+        got[on] = (len(near), [c["item"] for c in b["stats"]["checks"]])
+        export.plan_png(b, os.path.join(art, f"wall_columns_{int(on)}.png"), 0)
+    assert got[False][0] == 0 and "벽 옆 줄 앞 거리" in got[False][1]
+    assert got[True][0] >= 2 and "벽 옆 줄 앞 거리" not in got[True][1]
+
+
 def test_verify_neck():
     """검증기: 경사로 앞 길목이 좁거나 끊기면 잡아내는지."""
     site, cores, ramps, kw = CASES["sample"]
