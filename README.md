@@ -1,6 +1,6 @@
 # parkplan · 지하주차장 최적 배치
 
-**버전 v1.9.6 (2027-01-01)**
+**버전 v1.9.7 (2027-01-02)**
 
 [![시험](https://github.com/juhyeonglee-arch/parkplan/actions/workflows/test.yml/badge.svg)](https://github.com/juhyeonglee-arch/parkplan/actions/workflows/test.yml)
 

@@ -153,3 +153,22 @@ def test_curved_ramp_radius_check():
     ramp_checks = [c for c in fin[0]["stats"]["checks"] if c.get("ramp")]
     assert ramp_checks
     assert any(not c["ok"] for c in ramp_checks), ramp_checks
+
+
+def test_polish_unreachable_ramp():
+    """경사로가 어느 차로에도 이어지지 않는 대지도 '보통'(다듬기 포함)에서 멈추지 않고 미충족으로 알려 준다."""
+    hexa = Polygon([(36 * math.cos(math.pi / 3 * i), 36 * math.sin(math.pi / 3 * i)) for i in range(6)])
+    r = search(hexa, [box(-4, -4, 4, 4)], ramps=[box(-30, -3.5, -8, 3.5)], rules=Rules(zone_search=False), log=lambda m: None)[0]
+    assert r["rank"][0] == 0
+
+
+def test_polish_resume_skips_tried():
+    """이어서 다듬을 때 이미 세어 본 배치는 건너뛰고, 점수는 내려가지 않는다."""
+    from parking_ai import polish
+    s, c, rp, _ = CASES["sample"]
+    r0 = search(s, c, ramps=rp, rules=Rules(effort="fast", zone_search=False), log=lambda m: None)[0]
+    r1 = polish.polish(r0, 2, 15)
+    n1 = len(r1["tried"])
+    r2 = polish.polish(r1, 2, 15)
+    assert n1 == 15 and len(r2["tried"]) == 30
+    assert r2["rank"] >= r1["rank"] >= r0["rank"]

@@ -137,10 +137,18 @@ def _rebuild(lay, Y, S):
     return lay2, S2 + list(lay2.forced), first
 
 
+def _sig(lay, S):
+    """줄 위치 + 연결 차로 도형. 같은 배치를 다시 세지 않기 위한 표식."""
+    rows = tuple((round(r["ya"], 3), round(r["yb"], 3), int(r["ext"])) for r in lay.Y.rows)
+    conn = sorted((round(p["xl"], 3), round(p["y0"], 3), round(p["y1"], 3)) for k in S for p in lay.conn[k])
+    return hash((rows, tuple(conn)))
+
+
 def polish(res, floors, budget, rows_first=False):
     """res 를 다듬은 결과(나아지지 않으면 res 그대로). budget = 실제 도형으로 세어 볼 횟수.
     rows_first: 줄 위치를 먼저, 그리고 연결 차로를 고칠 때마다 다시 봄(아니면 연결 차로가 더 안 나아질 때만).
-    대지에 따라 어느 쪽이 나은지 달라 search 가 둘 다 해 본다."""
+    대지에 따라 어느 쪽이 나은지 달라 search 가 둘 다 해 본다.
+    res["tried"]: 이미 세어 본 배치들. 모두 지금 안보다 낫지 않았으므로(점수는 오르기만 함) 이어서 다듬을 때 건너뜀."""
     lay, full = res["layout"], res["rules"]
     if lay.count < 0 or budget <= 0:
         return res
@@ -149,6 +157,7 @@ def polish(res, floors, budget, rows_first=False):
     best = key(res)
     first = _add_fine(lay)
     used, rows_done = 0, None
+    tried = set(res.get("tried", ()))
 
     def trial(la, T):
         la.apply(T)
@@ -165,6 +174,10 @@ def polish(res, floors, budget, rows_first=False):
                 nb = _rebuild(lay, Y, S)
                 if nb is None or nb[0].score(nb[1])[0] < max(0, lay.score(S)[0] - SLACK):
                     continue
+                g = _sig(*nb[:2])
+                if g in tried:
+                    continue
+                tried.add(g)
                 used += 1
                 k = key(trial(nb[0], nb[1]))
                 if k > best:
@@ -177,6 +190,10 @@ def polish(res, floors, budget, rows_first=False):
         for T in _moves(lay, S, first):
             if used >= budget:
                 break
+            g = _sig(lay, T)
+            if g in tried:
+                continue
+            tried.add(g)
             used += 1
             k = key(trial(lay, T))
             if k > best:
@@ -190,7 +207,9 @@ def polish(res, floors, budget, rows_first=False):
             break
     lay.apply(S)
     if lay is res["layout"] and S is S0:
+        res["tried"] = tried
         return res
     out = E.realize(lay, floors, full)
     out["stats"]["walls"] = res["stats"].get("walls", [])
+    out["tried"] = tried
     return out

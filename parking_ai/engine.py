@@ -833,8 +833,8 @@ def drawn_ramp(frame, rules):
 # ------------------------------------------------------------------ 탐색
 EFFORT = {
     "fast": dict(n_ang=1, ystep=1.0, xstep=1.0, top=6, final=3, ramp_top=10),
-    "normal": dict(n_ang=2, ystep=0.5, xstep=0.6, top=14, final=5, ramp_top=18, polish=4, pol_iter=(90, 200)),
-    "thorough": dict(n_ang=3, ystep=0.25, xstep=0.3, top=30, final=8, ramp_top=30, polish=8, pol_iter=(200, 500)),
+    "normal": dict(n_ang=2, ystep=0.5, xstep=0.6, top=14, final=5, ramp_top=18, pol_plan=((8, 60), (4, 90), (3, 200))),
+    "thorough": dict(n_ang=3, ystep=0.25, xstep=0.3, top=30, final=8, ramp_top=30, pol_plan=((16, 100), (8, 200), (4, 500))),
     # 경사로를 끌어 옮길 때: 격자 방향·주차 각도를 고정하고 빠르게
     "live": dict(n_ang=1, ystep=1.0, xstep=1.5, top=4, final=1, ramp_top=6),
 }
@@ -1272,7 +1272,7 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
                                             for k in range(1, 8)], stop)
         # 마무리 다듬기: 상위 안의 연결 차로를 1m 간격으로 옮겨 보며 최종 점수로 다시 고름
         # 구역 나누기(gates)에는 쓰지 않음: 구역마다 따로 다듬으면 합쳤을 때 오히려 줄어드는 대지가 있음
-        n_pol = eff.get("polish", 0) if full.polish and not gates and site.area <= POLISH_MAX_AREA else 0
+        n_pol = eff.get("pol_plan", ((0, 0),))[0][0] if full.polish and not gates and site.area <= POLISH_MAX_AREA else 0
         if n_pol and finals and not (stop and stop()):
             finals.sort(key=lambda r: r["rank"], reverse=True)
             b0 = finals[0]["stats"]["total_legal"]
@@ -1280,25 +1280,30 @@ def search(site, cores, ramps=(), obstacles=(), rules: Rules = None, log=print, 
             uniq, rest = _distinct(finals)
             uniq, late = _spread(uniq, n_pol)
             rest = late + rest
-            # 1차: 상위 안마다 두 방식으로 조금씩 → 2차: 가장 좋은 두 안만 더 깊게
+            # 안마다 두 방식(연결 차로 먼저·줄 위치 먼저)으로
             two = lambda rs, n: [(r, fl, n, m) for r in rs for m in (False, True)]
             # 큰 대지는 한 번 세는 시간이 길어 횟수를 줄임(1.5만㎡부터 면적에 반비례, 최소 1/4)
             cut = max(0.25, min(1.0, 15000.0 / site.area))
             if finals[0]["stats"]["park_angle"] != 90:
                 cut *= 0.5              # 비스듬한 배치는 장애인 구획을 놓아 보는 계산이 길어 절반만
-            n1, n2 = (max(20, int(n * cut)) for n in eff["pol_iter"])
-            pol = _run(ex, _job_polish, two(uniq, n1), stop)
-            if len(pol) == 2 * len(uniq):
-                pol = [max(pol[2 * i:2 * i + 2], key=_y_rank) for i in range(len(uniq))]
-                lead, others = _distinct(pol)
-                lead, others = lead[:2], lead[2:] + others
-                deep = _run(ex, _job_polish, two(lead, n2), stop)
-                if len(deep) == 2 * len(lead):
-                    lead = [max(deep[2 * i:2 * i + 2], key=_y_rank) for i in range(len(lead))]
-                pol = lead + others
-                finals = pol + rest
-                b1 = max(pol, key=lambda r: r["rank"])["stats"]["total_legal"]
-                log(f"마무리 다듬기(연결 차로·줄 위치 옮겨 보기): {b0} → {b1}대 · {time.time() - t0:.1f}초")
+            # 여러 안을 조금씩 다듬고, 회차마다 좋은 안만 남겨 더 깊게
+            # (다듬기 전 순위와 다듬은 뒤 순위가 달라, 처음부터 몇 안만 고르면 가장 좋아질 안을 놓침)
+            pol = uniq
+            for keep, n in eff["pol_plan"]:
+                lead, others = _spread(pol, keep)
+                got = _run(ex, _job_polish, two(lead, max(20, int(n * cut))), stop)
+                if len(got) != 2 * len(lead):
+                    break
+                best = []
+                for a, b in zip(got[::2], got[1::2]):
+                    k = max((a, b), key=_y_rank)
+                    k["tried"] = a.get("tried", set()) | b.get("tried", set())
+                    best.append(k)
+                lead, same = _distinct(best)
+                pol = lead + others + same
+            finals = pol + rest
+            b1 = max(pol, key=lambda r: r["rank"])["stats"]["total_legal"]
+            log(f"마무리 다듬기(연결 차로·줄 위치 옮겨 보기): {b0} → {b1}대 · {time.time() - t0:.1f}초")
     finally:
         if ex is not None and own:
             ex.shutdown(wait=False, cancel_futures=True)
